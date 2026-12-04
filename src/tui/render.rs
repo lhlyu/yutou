@@ -170,13 +170,20 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         let row = before_lines.len().saturating_sub(1).min(u16::MAX as usize) as u16;
         let column = before_lines.last().map_or(0, |s| s.width()) as u16;
         let input_scroll = row.saturating_sub(areas[2].height.saturating_sub(3));
-        let input_title = activity.as_deref().unwrap_or(&ui.status);
+        let input_title = activity.unwrap_or_else(|| {
+            let images = ui.editor.image_count();
+            if ui.status == "Ready" && images > 0 {
+                format!("待发送图片 · 共 {images} 张")
+            } else {
+                ui.status.clone()
+            }
+        });
         let input_title = Line::from(vec![
             Span::styled("─── ", Style::default().fg(ACCENT)),
             Span::styled(
                 format!(
                     "{} ",
-                    shorten(input_title, areas[2].width.saturating_sub(6) as usize)
+                    shorten(&input_title, areas[2].width.saturating_sub(6) as usize)
                 ),
                 Style::default().fg(SYSTEM),
             ),

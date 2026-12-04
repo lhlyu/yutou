@@ -6,7 +6,7 @@ use ratatui::{
     text::Line,
 };
 
-use super::{TEXT, TOOL, USER, dialog::Dialog, editor::Editor, selection::Selection};
+use super::{TEXT, TOOL, USER, clipboard, dialog::Dialog, editor::Editor, selection::Selection};
 use crate::{
     agent::Event,
     provider::{Message, Usage},
@@ -125,6 +125,13 @@ impl Ui {
             dirty: true,
             expanded: false,
         });
+    }
+    pub fn paste(&mut self, paste: clipboard::Paste) {
+        match paste {
+            clipboard::Paste::Image(image) => self.editor.paste_image(image),
+            clipboard::Paste::Text(text) => self.editor.paste(&text),
+        }
+        self.status = "Ready".into();
     }
     pub fn start_task(&mut self) {
         let now = Instant::now();

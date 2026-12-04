@@ -48,8 +48,8 @@ pub use editor::clean;
 pub(crate) const BACKGROUND: Color = Color::Rgb(15, 17, 23);
 pub(crate) const TEXT: Color = Color::Rgb(240, 244, 248);
 pub(crate) const ACCENT: Color = Color::Rgb(0, 255, 255);
-const USER: Color = ACCENT;
-pub(crate) const SYSTEM: Color = Color::Rgb(241, 250, 140);
+const USER: Color = Color::Rgb(241, 250, 140);
+pub(crate) const SYSTEM: Color = Color::Rgb(139, 233, 253);
 const TOOL: Color = SYSTEM;
 const MUTED: Color = Color::Rgb(148, 148, 148);
 pub(crate) const ERROR: Color = SYSTEM;
@@ -120,14 +120,7 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
     loop {
         if paste_worker.as_ref().is_some_and(|task| task.is_finished()) {
             match paste_worker.take().unwrap().await {
-                Ok(Ok(clipboard::Paste::Image(image))) => {
-                    ui.editor.paste_image(image);
-                    ui.status = format!("已添加图片 · 共 {} 张", ui.editor.image_count());
-                }
-                Ok(Ok(clipboard::Paste::Text(text))) => {
-                    ui.editor.paste(&text);
-                    ui.status = "已粘贴文本".into();
-                }
+                Ok(Ok(paste)) => ui.paste(paste),
                 Ok(Err(err)) => ui.status = format!("粘贴失败：{err:#}"),
                 Err(err) => ui.status = format!("粘贴失败：{err}"),
             }
@@ -191,7 +184,7 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
                     },
                     Input::Paste(text) => {
                         if let Some(dialog) = &mut ui.dialog { dialog.paste(&text); }
-                        else { ui.editor.paste(&text); }
+                        else { ui.paste(clipboard::Paste::Text(text)); }
                     }
                     Input::Key(key) if key.kind != KeyEventKind::Release => {
                         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);

@@ -6,6 +6,18 @@ use super::{
 };
 use crate::provider::Usage;
 use ratatui::style::Modifier;
+
+fn row_text(cells: &[ratatui::buffer::Cell]) -> String {
+    let mut text = String::new();
+    let mut column = 0;
+    // TestBackend retains hidden continuation cells when a wide glyph replaces old text.
+    while column < cells.len() {
+        let symbol = cells[column].symbol();
+        text.push_str(symbol);
+        column += unicode_width::UnicodeWidthStr::width(symbol).max(1);
+    }
+    text
+}
 #[test]
 fn scrolling_is_bounded_and_keeps_header_and_input_fixed() {
     use ratatui::backend::TestBackend;
@@ -189,10 +201,7 @@ fn activity_in_input_title_keeps_the_full_conversation_height() {
     ui.editor.paste_image(crate::provider::Image::png(b"test"));
     draw(&mut terminal, &mut ui, &footer).unwrap();
     assert_eq!(ui.max_scroll, idle_scroll);
-    let title: String = terminal.backend().buffer().content[13 * 80..14 * 80]
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect();
+    let title = row_text(&terminal.backend().buffer().content[13 * 80..14 * 80]);
     let title = title.replace([' ', '─'], "");
     assert!(title.contains("正在生成工具命令"), "{title}");
     assert!(!title.contains("图片×1"));
@@ -211,12 +220,62 @@ fn activity_in_input_title_keeps_the_full_conversation_height() {
     ui.finish_task();
     draw(&mut terminal, &mut ui, &footer).unwrap();
     assert_eq!(ui.max_scroll, idle_scroll);
-    let title: String = terminal.backend().buffer().content[13 * 80..14 * 80]
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect();
-    assert!(title.contains("Ready"));
+    let title = row_text(&terminal.backend().buffer().content[13 * 80..14 * 80]);
+    assert!(
+        title.replace([' ', '─'], "").contains("待发送图片·共1张"),
+        "{title}"
+    );
     assert!(!title.contains("Esc"));
+}
+
+#[test]
+fn input_title_tracks_images_after_deletion_and_clearing() {
+    use crate::provider::Image;
+    use ratatui::backend::TestBackend;
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
+    let mut ui = Ui::new(&[], Usage::default());
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    let title = |terminal: &Terminal<TestBackend>| {
+        row_text(&terminal.backend().buffer().content[13 * 80..14 * 80]).replace([' ', '─'], "")
+    };
+    ui.status = "正在读取剪贴板…".into();
+    ui.paste(clipboard::Paste::Image(Image::png(b"first")));
+    ui.paste(clipboard::Paste::Image(Image::png(b"second")));
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert!(title(&terminal).contains("待发送图片·共2张"));
+    ui.editor.key(KeyCode::Backspace.into());
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert!(title(&terminal).contains("待发送图片·共1张"));
+    ui.editor.key(KeyCode::Backspace.into());
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert!(title(&terminal).contains("Ready"));
+    assert!(!title(&terminal).contains("图片"));
+    for key in [
+        crossterm::event::KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+        crossterm::event::KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+    ] {
+        ui.paste(clipboard::Paste::Image(Image::png(b"clear")));
+        ui.editor.key(key);
+        ui.editor.insert("replacement");
+        draw(&mut terminal, &mut ui, &footer).unwrap();
+        assert!(title(&terminal).contains("Ready"));
+        assert!(!title(&terminal).contains("图片"));
+    }
+    ui.status = "正在读取剪贴板…".into();
+    ui.paste(clipboard::Paste::Text("pasted text".into()));
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert!(title(&terminal).contains("Ready"));
+    ui.start_task();
+    ui.set_task_status("正在执行命令".into());
+    ui.paste(clipboard::Paste::Image(Image::png(b"busy")));
+    ui.editor.key(KeyCode::Backspace.into());
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert!(title(&terminal).contains("正在执行命令"));
+    assert!(!title(&terminal).contains("待发送图片"));
 }
 
 #[test]
