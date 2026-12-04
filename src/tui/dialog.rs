@@ -189,16 +189,17 @@ impl Dialog {
             width,
             height,
         );
-        let title = match &self.kind {
-            Kind::Form { settings: true, .. } => " 配置 · 保存后记住 ",
-            Kind::Form { .. } => " 切换模型 · 思考等级 ",
-            Kind::Sessions { .. } => " 恢复会话 · 当前目录 ",
-        };
+        // Render in correct order: Clear -> Border -> Content -> Hints
+        // This ensures the dialog is fully opaque and not covered by background text.
         frame.render_widget(Clear, area);
         frame.render_widget(
             Block::default()
                 .borders(Borders::ALL)
-                .title(title)
+                .title(match &self.kind {
+                    Kind::Form { settings: true, .. } => " 配置 · 保存后记住 ",
+                    Kind::Form { .. } => " 切换模型 · 思考等级 ",
+                    Kind::Sessions { .. } => " 恢复会话 · 当前目录 ",
+                })
                 .style(Style::default().bg(BACKGROUND).fg(TEXT))
                 .border_style(Style::default().fg(ACCENT)),
             area,
@@ -273,6 +274,7 @@ impl Dialog {
             }
         };
         frame.render_widget(Paragraph::new(lines), inside);
+        // Bottom hint in the last row of the dialog content area
         let bottom = Rect::new(area.x + 2, area.bottom() - 2, area.width - 4, 1);
         frame.render_widget(
             Paragraph::new(if self.error.is_empty() {
