@@ -1,7 +1,7 @@
 use anyhow::Result;
 
 use super::{
-    SYSTEM,
+    MUTED, SYSTEM,
     dialog::{Action, Dialog},
     state::{Content, Ui},
 };
@@ -116,7 +116,7 @@ pub(super) fn apply_action(
                 "已恢复会话，可以继续发送消息。".into(),
             );
             if let Some(instructions) = instructions {
-                ui.push(Content::Markdown, SYSTEM, instructions);
+                ui.push(Content::Markdown, MUTED, instructions);
             }
         }
     }
@@ -146,7 +146,7 @@ pub(super) fn command(
             agent.session = Session::create(home, &agent.session.meta.cwd, &agent.cfg)?;
             *ui = Ui::new(&[], Usage::default());
             if let Some(instructions) = agent.session.instruction_summary()? {
-                ui.push(Content::Markdown, SYSTEM, instructions);
+                ui.push(Content::Markdown, MUTED, instructions);
             }
         }
         "/model" if arg.trim().is_empty() => ui.dialog = Some(Dialog::model(&agent.cfg)),
