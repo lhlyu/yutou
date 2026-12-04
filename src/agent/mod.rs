@@ -33,15 +33,33 @@ impl Agent {
         events: &UnboundedSender<Event>,
         cancel: &CancellationToken,
     ) -> Result<()> {
+        self.run_message(Message::text("user", task), events, cancel)
+            .await
+    }
+    pub async fn run_message(
+        &mut self,
+        message: Message,
+        events: &UnboundedSender<Event>,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        anyhow::ensure!(message.role == "user", "Expected a user message");
         self.cfg.validate()?;
         self.session.reload()?;
         self.session
             .repair_pending("[yutou] Previous tool execution was interrupted.")?;
         self.session.sync_config(&self.cfg);
         if self.session.meta.title.is_empty() {
-            self.session.meta.title = task.lines().next().unwrap_or("").chars().take(60).collect();
+            self.session.meta.title = message
+                .display_text()
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or("")
+                .chars()
+                .take(60)
+                .collect();
         }
-        self.session.messages.push(Message::text("user", task));
+        self.session.messages.push(message);
         self.session.save()?;
         let provider = Provider::new(&self.cfg)?;
         for _ in 0..self.cfg.max_steps {

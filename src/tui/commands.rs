@@ -17,6 +17,9 @@ const KEYMAPS: &str = r#"# 快捷键
 | --- | --- |
 | Enter | 发送消息 / 保存表单 / 恢复所选会话 |
 | Alt-Enter / Shift-Enter | 换行（Shift-Enter 需要终端支持） |
+| Ctrl-V | 从系统剪贴板粘贴图片或文本 |
+| F2 | 展开输入框内折叠的长粘贴文本 |
+| Backspace（输入为空） | 移除最后一张待发送图片 |
 | Ctrl-C | 停止当前任务；空闲时清空输入；关闭表单 |
 | Esc | 停止任务 / 关闭表单 |
 | Ctrl-D | 停止任务并退出 |
@@ -30,7 +33,7 @@ const KEYMAPS: &str = r#"# 快捷键
 | Backspace / Delete | 删除字符 |
 | Tab | 输入缩进；表单中下一个字段 |
 | Shift-Tab / ↑ / ↓ | 切换表单字段；↑↓ 选择会话 |
-| Ctrl-A / Ctrl-U | 表单中全选 / 清空当前字段 |"#;
+| Ctrl-A / Ctrl-U | 全选 / 清空输入（含待发送图片）；表单中操作当前字段 |"#;
 
 const HELP: &str = r#"# 指令
 

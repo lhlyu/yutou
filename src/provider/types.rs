@@ -17,10 +17,30 @@ pub(super) fn function_type() -> String {
     "function".into()
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Image {
+    pub media_type: String,
+    pub data: String,
+}
+impl Image {
+    pub fn png(bytes: &[u8]) -> Self {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        Self {
+            media_type: "image/png".into(),
+            data: STANDARD.encode(bytes),
+        }
+    }
+    pub fn data_url(&self) -> String {
+        format!("data:{};base64,{}", self.media_type, self.data)
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Message {
     pub role: String,
     pub content: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCall>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -35,6 +55,22 @@ impl Message {
             content: Some(text.into()),
             ..Self::default()
         }
+    }
+    pub fn user(text: impl Into<String>, images: Vec<Image>) -> Self {
+        Self {
+            images,
+            ..Self::text("user", text)
+        }
+    }
+    pub fn display_text(&self) -> String {
+        let mut text = self.content.clone().unwrap_or_default();
+        if !self.images.is_empty() {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&format!("[图片 × {}]", self.images.len()));
+        }
+        text
     }
     pub fn tool(id: &str, text: String) -> Self {
         Self {

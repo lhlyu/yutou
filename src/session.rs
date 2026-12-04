@@ -200,6 +200,10 @@ pub fn validate(messages: &[Message]) -> Result<BTreeMap<String, String>> {
             matches!(message.role.as_str(), "user" | "assistant" | "tool"),
             "Invalid context role"
         );
+        ensure!(
+            message.images.is_empty() || message.role == "user",
+            "Only user messages can contain images"
+        );
         if message.role == "tool" {
             let id = message
                 .tool_call_id

@@ -177,6 +177,91 @@ fn tool_cards_collapse_expand_and_restore_as_one_record() {
 }
 
 #[test]
+fn restored_images_and_role_colors_match_live_messages() {
+    use crate::provider::{Image, Message};
+    use ratatui::backend::TestBackend;
+    let messages = vec![
+        Message::user("# 用户 **正文** `代码`", vec![Image::png(b"test")]),
+        Message::text("assistant", "# 模型 **正文** `代码`"),
+        Message::tool("orphan", "工具输出".into()),
+    ];
+    let mut ui = Ui::new(&messages, Usage::default());
+    ui.editor.images.push(Image::png(b"draft"));
+    ui.editor.text = "输入".into();
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    for (entry, color) in ui.entries.iter().zip([USER, TEXT, TOOL]) {
+        assert_eq!(entry.color, color);
+        assert!(
+            entry
+                .rendered
+                .iter()
+                .flat_map(|line| &line.spans)
+                .all(|span| span.style.fg == Some(color))
+        );
+    }
+    assert!(ui.entries[0].text.contains("[图片 × 1]"));
+    assert!(
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .any(|cell| cell.symbol() == "输" && cell.fg == USER)
+    );
+    ui.editor.text.clear();
+    ui.editor.cursor = 0;
+    ui.editor.key(KeyCode::Backspace.into());
+    assert!(ui.editor.images.is_empty());
+    ui.editor.images.push(Image::png(b"draft"));
+    ui.editor.key(crossterm::event::KeyEvent::new(
+        KeyCode::Char('u'),
+        KeyModifiers::CONTROL,
+    ));
+    assert!(ui.editor.images.is_empty());
+}
+
+#[test]
+fn large_pastes_stay_compact_in_the_input_and_expand_for_submission() {
+    use ratatui::backend::TestBackend;
+    let content = (0..80)
+        .map(|index| format!("source-line-{index:03} 中文👩‍💻"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for width in [24, 40, 80, 120] {
+        let mut ui = Ui::new(&[], Usage::default());
+        ui.editor.insert("分析：");
+        ui.editor.paste(&content);
+        ui.editor.insert("，指出问题");
+        let mut terminal = Terminal::new(TestBackend::new(width, 18)).unwrap();
+        let footer = Footer::new(
+            &crate::config::Config::default(),
+            std::path::Path::new("/tmp"),
+        );
+        draw(&mut terminal, &mut ui, &footer, false).unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .filter(|cell| cell.symbol() != " ")
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(text.contains("粘贴#1"), "width {width}: {text}");
+        assert!(!text.contains("source-line-"));
+        if width >= 80 {
+            assert!(text.contains("F2展开粘贴内容"));
+        }
+        assert_eq!(ui.editor.take_text(), format!("分析：{content}，指出问题"));
+        assert!(!ui.editor.has_pastes());
+    }
+}
+
+#[test]
 fn unicode_editing_and_paste_cannot_inject_terminal_controls() {
     let mut ui = Ui::new(&[], Usage::default());
     ui.editor.insert("你好🦀");

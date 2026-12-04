@@ -6,7 +6,7 @@ use ratatui::{
     text::Line,
 };
 
-use super::{ACCENT, TEXT, TOOL, dialog::Dialog, editor::Editor, selection::Selection};
+use super::{ACCENT, TEXT, TOOL, USER, dialog::Dialog, editor::Editor, selection::Selection};
 use crate::{
     agent::Event,
     provider::{Message, Usage},
@@ -82,11 +82,12 @@ impl Ui {
                 }
                 continue;
             }
-            if let Some(text) = message.content.as_ref().filter(|text| !text.is_empty()) {
+            let text = message.display_text();
+            if !text.is_empty() {
                 ui.push(
                     Content::Markdown,
-                    if message.role == "user" { ACCENT } else { TEXT },
-                    text.clone(),
+                    if message.role == "user" { USER } else { TEXT },
+                    text,
                 );
             }
             for call in &message.tool_calls {

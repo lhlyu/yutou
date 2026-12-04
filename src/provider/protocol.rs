@@ -16,8 +16,24 @@ pub fn request_body(cfg: &Config, prompt: &str, messages: &[Message]) -> Result<
     let tool = tool_schema();
     let mut body = match cfg.api {
         Api::Chat => {
-            let mut all = vec![Message::text("system", prompt)];
-            all.extend_from_slice(messages);
+            let mut all = vec![json!({"role":"system", "content":prompt})];
+            for message in messages {
+                let mut value = serde_json::to_value(message)?;
+                value.as_object_mut().unwrap().remove("images");
+                if !message.images.is_empty() {
+                    let mut content = Vec::new();
+                    if let Some(text) = message.content.as_ref().filter(|text| !text.is_empty()) {
+                        content.push(json!({"type":"text", "text":text}));
+                    }
+                    for image in &message.images {
+                        content.push(
+                            json!({"type":"image_url", "image_url":{"url":image.data_url()}}),
+                        );
+                    }
+                    value["content"] = content.into();
+                }
+                all.push(value);
+            }
             json!({"model":cfg.model,"messages":all,"tools":[{"type":"function","function":tool}],
                 "stream":cfg.stream})
         }
@@ -27,7 +43,17 @@ pub fn request_body(cfg: &Config, prompt: &str, messages: &[Message]) -> Result<
                 if m.role == "tool" {
                     input.push(json!({"type":"function_call_output","call_id":m.tool_call_id,"output":m.content}));
                 } else {
-                    if let Some(text) = m.content.as_ref().filter(|text| !text.is_empty()) {
+                    if !m.images.is_empty() {
+                        let mut content = Vec::new();
+                        if let Some(text) = m.content.as_ref().filter(|text| !text.is_empty()) {
+                            content.push(json!({"type":"input_text", "text":text}));
+                        }
+                        for image in &m.images {
+                            content
+                                .push(json!({"type":"input_image", "image_url":image.data_url()}));
+                        }
+                        input.push(json!({"role":m.role,"content":content}));
+                    } else if let Some(text) = m.content.as_ref().filter(|text| !text.is_empty()) {
                         input.push(json!({"role":m.role,"content":text}));
                     }
                     for call in &m.tool_calls {
@@ -55,6 +81,11 @@ pub fn request_body(cfg: &Config, prompt: &str, messages: &[Message]) -> Result<
                     let mut blocks = Vec::new();
                     if let Some(text) = m.content.as_ref().filter(|text| !text.is_empty()) {
                         blocks.push(json!({"type":"text","text":text}));
+                    }
+                    for image in &m.images {
+                        blocks.push(json!({"type":"image", "source":{
+                            "type":"base64", "media_type":image.media_type, "data":image.data
+                        }}));
                     }
                     for c in &m.tool_calls {
                         blocks.push(json!({"type":"tool_use","id":c.id,"name":c.function.name,

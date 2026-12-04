@@ -9,9 +9,8 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use super::{
-    ACCENT, BACKGROUND, TEXT,
+    ACCENT, BACKGROUND, TEXT, USER,
     editor::clean,
-    editor::wrap,
     footer::{Footer, shorten},
     markdown,
     state::{Content, ToolHit, Ui},
@@ -42,8 +41,8 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
             return;
         }
         let width = area.width.saturating_sub(4).max(1) as usize;
-        let input_lines = wrap(&ui.editor.text, width);
-        let input_height = (input_lines.len() as u16 + 2).clamp(3, 7);
+        let input_lines = ui.editor.wrapped(width, false);
+        let input_height = input_lines.len().saturating_add(2).clamp(3, 7) as u16;
         let areas = Layout::vertical([
             Constraint::Length(1),
             Constraint::Min(2),
@@ -75,7 +74,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                                 text.lines().count().max(1),
                                 if entry.expanded { "折叠" } else { "展开" }
                             ),
-                            Style::default().fg(ACCENT),
+                            Style::default().fg(entry.color),
                         )));
                         if entry.expanded {
                             lines.extend(rest);
@@ -143,21 +142,39 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         let lines = ui.selection.viewport(areas[1], lines);
         frame.render_widget(Paragraph::new(lines), areas[1]);
         ui.selection.highlight(frame.buffer_mut());
-        let before: String = ui.editor.text.chars().take(ui.editor.cursor).collect();
-        let before_lines = wrap(&before, width);
-        let row = before_lines.len().saturating_sub(1) as u16;
+        let before_lines = ui.editor.wrapped(width, true);
+        let row = before_lines.len().saturating_sub(1).min(u16::MAX as usize) as u16;
         let column = before_lines.last().map_or(0, |s| s.width()) as u16;
         let input_scroll = row.saturating_sub(areas[2].height.saturating_sub(3));
+        let input_title = if !ui.editor.images.is_empty() {
+            format!(" Message · 图片 × {} ", ui.editor.images.len())
+        } else if busy {
+            ui.status.clone()
+        } else {
+            " Message ".into()
+        };
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(ACCENT))
-            .title(if busy {
-                ui.status.as_str()
+            .title(input_title);
+        let block = if ui.editor.has_pastes() {
+            block.title_bottom(if area.width >= 46 {
+                " F2 展开粘贴内容 · Ctrl-U 清空 "
             } else {
-                " Message "
-            });
+                " F2 展开 "
+            })
+        } else if !ui.editor.images.is_empty() {
+            block.title_bottom(if area.width >= 48 {
+                " 空输入时 Backspace 移除 · Ctrl-U 清空 "
+            } else {
+                " Ctrl-U 清空 "
+            })
+        } else {
+            block
+        };
         frame.render_widget(
             Paragraph::new(input_lines.join("\n"))
+                .style(Style::default().fg(USER))
                 .block(block)
                 .scroll((input_scroll, 0)),
             areas[2],

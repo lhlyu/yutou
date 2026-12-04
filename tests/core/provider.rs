@@ -38,6 +38,52 @@ fn three_protocols_share_messages_but_use_native_wire_shapes() {
 }
 
 #[test]
+fn images_use_native_content_blocks_in_all_three_protocols() {
+    use yutou::provider::Image;
+    for text in ["解释截图", ""] {
+        let messages = [Message::user(
+            text,
+            vec![Image::png(b"png-one"), Image::png(b"png-two")],
+        )];
+        for api in [Api::Chat, Api::Responses, Api::Anthropic] {
+            let cfg = Config { api, ..config() };
+            let body = provider::request_body(&cfg, "system", &messages).unwrap();
+            let offset = usize::from(!text.is_empty());
+            let content = match api {
+                Api::Chat => &body["messages"][1]["content"],
+                Api::Responses => &body["input"][0]["content"],
+                Api::Anthropic => &body["messages"][0]["content"],
+            };
+            assert_eq!(content.as_array().unwrap().len(), offset + 2);
+            if offset > 0 {
+                assert_eq!(content[0]["text"], text);
+            }
+            for index in 0..2 {
+                let image = &messages[0].images[index];
+                let block = &content[offset + index];
+                match api {
+                    Api::Chat => {
+                        assert_eq!(block["type"], "image_url");
+                        assert_eq!(block["image_url"]["url"], image.data_url());
+                        assert!(body["messages"][1].get("images").is_none());
+                    }
+                    Api::Responses => {
+                        assert_eq!(block["type"], "input_image");
+                        assert_eq!(block["image_url"], image.data_url());
+                    }
+                    Api::Anthropic => {
+                        assert_eq!(block["type"], "image");
+                        assert_eq!(block["source"]["type"], "base64");
+                        assert_eq!(block["source"]["media_type"], "image/png");
+                        assert_eq!(block["source"]["data"], image.data);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn reasoning_settings_and_usage_remain_consistent_across_protocols() {
     for api in [Api::Chat, Api::Responses, Api::Anthropic] {
         let cfg = Config {

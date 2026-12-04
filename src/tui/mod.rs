@@ -37,12 +37,13 @@ use self::{
     render::draw,
     state::{Content, Ui},
 };
-use crate::agent::Agent;
+use crate::{agent::Agent, provider::Message};
 pub use editor::clean;
 
 pub(crate) const BACKGROUND: Color = Color::Rgb(15, 17, 23);
 pub(crate) const TEXT: Color = Color::Rgb(240, 244, 248);
 pub(crate) const ACCENT: Color = Color::Rgb(125, 183, 255);
+const USER: Color = Color::Rgb(125, 183, 255);
 const TOOL: Color = Color::Rgb(101, 224, 161);
 pub(crate) const ERROR: Color = Color::Rgb(255, 139, 139);
 
@@ -90,6 +91,7 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
     let mut footer = Footer::new(&agent.cfg, &agent.session.meta.cwd);
     let mut idle = Some(agent);
     let mut worker: Option<Worker> = None;
+    let mut paste_worker: Option<JoinHandle<Result<clipboard::Paste>>> = None;
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut cancel = CancellationToken::new();
     let mut input = EventStream::new();
@@ -97,6 +99,20 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
     let mut quitting = false;
     let mut last_draw: Option<Instant> = None;
     loop {
+        if paste_worker.as_ref().is_some_and(|task| task.is_finished()) {
+            match paste_worker.take().unwrap().await {
+                Ok(Ok(clipboard::Paste::Image(image))) => {
+                    ui.editor.images.push(image);
+                    ui.status = format!("已添加图片 · 共 {} 张", ui.editor.images.len());
+                }
+                Ok(Ok(clipboard::Paste::Text(text))) => {
+                    ui.editor.paste(&text);
+                    ui.status = "已粘贴文本".into();
+                }
+                Ok(Err(err)) => ui.status = format!("粘贴失败：{err:#}"),
+                Err(err) => ui.status = format!("粘贴失败：{err}"),
+            }
+        }
         if worker.as_ref().is_some_and(|task| task.is_finished()) {
             let (agent, result) = worker
                 .take()
@@ -156,7 +172,7 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
                     },
                     Input::Paste(text) => {
                         if let Some(dialog) = &mut ui.dialog { dialog.paste(&text); }
-                        else { ui.editor.insert(&clean(&text.replace("\r\n", "\n").replace('\r', "\n"))); }
+                        else { ui.editor.paste(&text); }
                     }
                     Input::Key(key) if key.kind != KeyEventKind::Release => {
                         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -178,6 +194,12 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
                             }
                             continue;
                         }
+                        if ctrl && (key.code == KeyCode::Char('u') || (key.code == KeyCode::Char('c') && worker.is_none() && ui.selection.text().is_none()))
+                            && let Some(task) = paste_worker.take()
+                        {
+                            task.abort();
+                            if worker.is_none() { ui.status = "Ready".into(); }
+                        }
                         match key.code {
                             KeyCode::Char('c') if ctrl && ui.selection.text().is_some() => {
                                 let text = ui.selection.text().unwrap();
@@ -186,22 +208,34 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
                                     Err(_) => ui.status = "复制失败".into(),
                                 }
                             }
+                            KeyCode::Char('v') if ctrl && key.kind == KeyEventKind::Press => {
+                                if paste_worker.is_none() {
+                                    ui.status = "正在读取剪贴板…".into();
+                                    paste_worker = Some(tokio::spawn(clipboard::paste()));
+                                }
+                            }
                             KeyCode::Esc if ui.selection.text().is_some() => ui.selection.clear(),
                             KeyCode::Char('c') if ctrl => {
                                 if worker.is_some() { cancel.cancel(); ui.status = "Stopping".into(); }
-                                else { ui.editor.text.clear(); ui.editor.cursor = 0; }
+                                else { ui.editor = editor::Editor::default(); }
                             }
                             KeyCode::Char('d') if ctrl => { quitting = true; cancel.cancel(); }
                             KeyCode::Esc if worker.is_some() => { cancel.cancel(); ui.status = "Stopping".into(); }
                             KeyCode::PageUp => ui.scroll_up(12),
                             KeyCode::PageDown => ui.scroll_down(12),
                             KeyCode::Enter if key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) => ui.editor.insert("\n"),
-                            KeyCode::Enter if worker.is_none() && !ui.editor.text.trim().is_empty() => {
+                            KeyCode::Enter if paste_worker.is_some() => ui.status = "图片或文本正在粘贴，请稍后发送".into(),
+                            KeyCode::Enter if worker.is_none() && (!ui.editor.text.trim().is_empty() || !ui.editor.images.is_empty()) => {
                                 ui.selection.clear();
-                                let task = std::mem::take(&mut ui.editor.text);
-                                ui.editor.cursor = 0; ui.scroll_back = 0;
+                                let is_command = ui.editor.text.trim().starts_with('/');
+                                let task = ui.editor.take_text();
+                                if task.trim().is_empty() && ui.editor.images.is_empty() {
+                                    ui.status = "消息为空".into();
+                                    continue;
+                                }
+                                ui.scroll_back = 0;
                                 let mut agent = idle.take().unwrap();
-                                if task.trim().starts_with('/') {
+                                if is_command {
                                     match command(&task, &mut agent, &home, &mut ui) {
                                         Ok(true) => quitting = true,
                                         Ok(false) => {},
@@ -209,11 +243,13 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
                                     }
                                     idle = Some(agent);
                                 } else {
-                                    ui.push(Content::Markdown, ACCENT, task.clone());
+                                    let images = std::mem::take(&mut ui.editor.images);
+                                    let message = Message::user(task, images);
+                                    ui.push(Content::Markdown, USER, message.display_text());
                                     cancel = CancellationToken::new();
                                     let tx = tx.clone(); let token = cancel.clone();
                                     worker = Some(tokio::spawn(async move {
-                                        let result = agent.run(&task, &tx, &token).await;
+                                        let result = agent.run_message(message, &tx, &token).await;
                                         (agent, result)
                                     }));
                                 }
