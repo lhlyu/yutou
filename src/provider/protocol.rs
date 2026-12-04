@@ -19,7 +19,9 @@ pub fn request_body(cfg: &Config, prompt: &str, messages: &[Message]) -> Result<
             let mut all = vec![json!({"role":"system", "content":prompt})];
             for message in messages {
                 let mut value = serde_json::to_value(message)?;
-                value.as_object_mut().unwrap().remove("images");
+                if let Some(obj) = value.as_object_mut() {
+                    obj.remove("images");
+                }
                 if !message.images.is_empty() {
                     let mut content = Vec::new();
                     if let Some(text) = message.content.as_ref().filter(|text| !text.is_empty()) {
@@ -97,7 +99,11 @@ pub fn request_body(cfg: &Config, prompt: &str, messages: &[Message]) -> Result<
                     continue;
                 }
                 if let Some(last) = all.last_mut().filter(|last| last["role"] == role) {
-                    last["content"].as_array_mut().unwrap().append(&mut content);
+                    if let Some(arr) = last["content"].as_array_mut() {
+                        arr.append(&mut content);
+                    } else {
+                        all.push(json!({"role":role,"content":content}));
+                    }
                 } else {
                     all.push(json!({"role":role,"content":content}));
                 }

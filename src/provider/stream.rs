@@ -193,11 +193,12 @@ impl Collector {
                     }
                 }
                 Some("message_delta") => {
-                    if let Some(object) = v["usage"].as_object() {
-                        self.usage
-                            .as_object_mut()
-                            .context("Invalid usage event")?
-                            .extend(object.clone());
+                    if let Some(object) = v["usage"].as_object()
+                        && let Some(usage_obj) = self.usage.as_object_mut()
+                    {
+                        for (key, val) in object {
+                            usage_obj.insert(key.clone(), val.clone());
+                        }
                     }
                     self.truncated = v["delta"]["stop_reason"] == "max_tokens";
                 }

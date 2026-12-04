@@ -152,7 +152,9 @@ impl Provider {
                         && body.get("stream_options").is_some()
                         && attempt < 2 =>
                 {
-                    body.as_object_mut().unwrap().remove("stream_options");
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.remove("stream_options");
+                    }
                 }
                 Ok(resp)
                     if (resp.status().as_u16() == 429 || resp.status().is_server_error())
