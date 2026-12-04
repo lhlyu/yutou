@@ -54,6 +54,9 @@ impl Selection {
         }
         self.drag(column, row);
         self.dragging = false;
+        // Only return selected text if the mouse moved from the anchor.
+        // This allows single clicks to pass through (returning None),
+        // so tool cards can be toggled on click but not during drag-to-copy.
         self.text()
     }
     fn bounds(&self) -> Option<(Position, Position)> {
@@ -151,5 +154,28 @@ mod tests {
         selection.clear();
         selection.begin(0, 0);
         assert!(selection.release(10, 1).is_none());
+    }
+    #[test]
+    fn single_click_returns_none_but_drag_copy_returns_text() {
+        let mut selection = Selection::default();
+        let area = Rect::new(0, 0, 20, 3);
+        selection.viewport(
+            area,
+            vec![
+                Line::from("line one"),
+                Line::from("line two"),
+                Line::from("line three"),
+            ],
+        );
+        // Single click: begin and release at the same position
+        selection.begin(5, 0);
+        assert_eq!(selection.release(5, 0), None);
+        // Drag: begin at one position and release at another
+        selection.begin(0, 0);
+        selection.drag(8, 0);
+        assert_eq!(selection.release(8, 0), Some("line one".into()));
+        // Click after drag clears selection
+        selection.begin(2, 2);
+        assert_eq!(selection.release(2, 2), None);
     }
 }
