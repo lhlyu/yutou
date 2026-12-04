@@ -203,9 +203,14 @@ impl Dialog {
             width,
             height,
         );
-        // Render in correct order: Clear -> Border -> Content -> Hints
+        // Render in correct order: Clear -> Background -> Border -> Content -> Hints
         // This ensures the dialog is fully opaque and not covered by background text.
         frame.render_widget(Clear, area);
+        // Fill the entire dialog area with background color
+        frame.render_widget(
+            Paragraph::new("").style(Style::default().bg(BACKGROUND)),
+            area,
+        );
         frame.render_widget(
             Block::default()
                 .borders(Borders::ALL)
