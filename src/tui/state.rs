@@ -6,7 +6,7 @@ use ratatui::{
     text::Line,
 };
 
-use super::{ACCENT, TEXT, TOOL, USER, dialog::Dialog, editor::Editor, selection::Selection};
+use super::{TEXT, TOOL, USER, dialog::Dialog, editor::Editor, selection::Selection};
 use crate::{
     agent::Event,
     provider::{Message, Usage},
@@ -112,13 +112,6 @@ impl Ui {
                 tools.insert(call.id.clone(), ui.entries.len());
                 ui.push(Content::Tool, TOOL, format!("$ {command}"));
             }
-        }
-        if messages.is_empty() {
-            ui.push(
-                Content::Markdown,
-                ACCENT,
-                "输入任务开始，使用 /help 查看指令。".into(),
-            );
         }
         ui
     }
