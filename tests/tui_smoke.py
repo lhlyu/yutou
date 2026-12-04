@@ -124,8 +124,8 @@ def main():
                  'loaded AGENTS.md paths shown before the first message')
             assert not Handler.requests, 'startup instructions triggered a model request'
             assert b'48;2;15;17;23' in output, 'dark background was not rendered'
-            assert b'38;2;240;244;248' in output, 'bright foreground was not rendered'
-            assert b'38;2;0;255;255' in output, 'cyan theme was not rendered'
+            assert b'38;2;241;250;140' in output, 'system text was not rendered in yellow'
+            wait(lambda: b'38;2;0;255;255' in output, 'cyan input border rendered')
             assert b'\x1b[?1000h' in output and b'\x1b[?1006h' in output, 'mouse capture was not enabled'
             assert b'\x1b[>1u' in output, 'enhanced keyboard reporting was not enabled'
             os.write(master, '你好a'.encode() + b'\x7f\x1b[13;2u' + '第二行'.encode())
@@ -141,6 +141,7 @@ def main():
             assert 'global startup instructions' in prompt and 'project startup instructions' in prompt
             transcript = next((root / 'home/sessions').glob('*/transcript.json'))
             wait(lambda: json.loads(transcript.read_text())[-1].get('content') == '完成 tui-ok', 'final reply saved')
+            assert b'38;2;240;244;248' in output, 'model text color changed'
             time.sleep(.1)
             os.write(master, b'progress\r')
             wait(lambda: any('模型正在思考' in line for line in Screen(110, 28).parse(output)),

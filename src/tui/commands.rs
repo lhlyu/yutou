@@ -1,7 +1,7 @@
 use anyhow::Result;
 
 use super::{
-    ACCENT, ERROR, TEXT,
+    SYSTEM,
     dialog::{Action, Dialog},
     state::{Content, Ui},
 };
@@ -19,7 +19,6 @@ const KEYMAPS: &str = r#"# 快捷键
 | Alt-Enter / Shift-Enter | 换行（Shift-Enter 需要终端支持） |
 | Ctrl-V | 从系统剪贴板粘贴图片或文本 |
 | F2 | 展开输入框内折叠的长粘贴文本 |
-| Backspace（输入为空） | 移除最后一张待发送图片 |
 | Ctrl-C | 停止当前任务；空闲时清空输入；关闭表单 |
 | Esc | 停止任务 / 关闭表单 |
 | Ctrl-D | 停止任务并退出 |
@@ -30,7 +29,7 @@ const KEYMAPS: &str = r#"# 快捷键
 | 点击工具预览 | 展开 / 折叠工具记录 |
 | ← / → | 移动输入光标 |
 | Home / End | 输入开头 / 结尾；选择首个 / 最后一个会话 |
-| Backspace / Delete | 删除字符 |
+| Backspace / Delete | 删除字符或整块粘贴、图片占位 |
 | Tab | 输入缩进；表单中下一个字段 |
 | Shift-Tab / ↑ / ↓ | 切换表单字段；↑↓ 选择会话 |
 | Ctrl-A / Ctrl-U | 全选 / 清空输入（含待发送图片）；表单中操作当前字段 |"#;
@@ -73,7 +72,7 @@ pub(super) fn apply_action(
             agent.cfg = cfg;
             ui.push(
                 Content::Markdown,
-                ACCENT,
+                SYSTEM,
                 "配置已保存，下次启动自动使用。".into(),
             );
         }
@@ -88,7 +87,7 @@ pub(super) fn apply_action(
             agent.cfg = cfg;
             ui.push(
                 Content::Markdown,
-                ACCENT,
+                SYSTEM,
                 format!("已切换并记住模型：{}", agent.cfg.model),
             );
         }
@@ -113,11 +112,11 @@ pub(super) fn apply_action(
             *ui = Ui::new(&agent.session.messages, agent.session.meta.usage.clone());
             ui.push(
                 Content::Markdown,
-                ACCENT,
+                SYSTEM,
                 "已恢复会话，可以继续发送消息。".into(),
             );
             if let Some(instructions) = instructions {
-                ui.push(Content::Markdown, ACCENT, instructions);
+                ui.push(Content::Markdown, SYSTEM, instructions);
             }
         }
     }
@@ -147,7 +146,7 @@ pub(super) fn command(
             agent.session = Session::create(home, &agent.session.meta.cwd, &agent.cfg)?;
             *ui = Ui::new(&[], Usage::default());
             if let Some(instructions) = agent.session.instruction_summary()? {
-                ui.push(Content::Markdown, ACCENT, instructions);
+                ui.push(Content::Markdown, SYSTEM, instructions);
             }
         }
         "/model" if arg.trim().is_empty() => ui.dialog = Some(Dialog::model(&agent.cfg)),
@@ -175,7 +174,7 @@ pub(super) fn command(
             if items.is_empty() {
                 ui.push(
                     Content::Markdown,
-                    ACCENT,
+                    SYSTEM,
                     "当前目录没有其他历史会话。".into(),
                 );
             } else if arg.trim() == "latest" {
@@ -185,11 +184,11 @@ pub(super) fn command(
             }
         }
         "/resume" => apply_action(Action::Resume(arg.trim().into()), agent, home, ui)?,
-        "/keymaps" => ui.push(Content::Markdown, TEXT, KEYMAPS.into()),
-        "/help" => ui.push(Content::Markdown, TEXT, HELP.into()),
+        "/keymaps" => ui.push(Content::Markdown, SYSTEM, KEYMAPS.into()),
+        "/help" => ui.push(Content::Markdown, SYSTEM, HELP.into()),
         _ => ui.push(
             Content::Markdown,
-            ERROR,
+            SYSTEM,
             "未知指令，输入 /help 查看。".into(),
         ),
     }

@@ -15,7 +15,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::{
     config::{Api, Config},
     session::Summary,
-    tui::{ACCENT, BACKGROUND, ERROR, TEXT, clean},
+    tui::{ACCENT, BACKGROUND, SYSTEM, USER, clean},
 };
 
 pub enum Action {
@@ -219,7 +219,7 @@ impl Dialog {
                     Kind::Form { .. } => " 切换模型 · 思考等级 ",
                     Kind::Sessions { .. } => " 恢复会话 · 当前目录 ",
                 })
-                .style(Style::default().bg(BACKGROUND).fg(TEXT))
+                .style(Style::default().bg(BACKGROUND).fg(SYSTEM))
                 .border_style(Style::default().fg(ACCENT)),
             area,
         );
@@ -251,13 +251,10 @@ impl Dialog {
                     let style = if active && field.editor.selected {
                         Style::default().bg(ACCENT).fg(BACKGROUND)
                     } else {
-                        Style::default().fg(TEXT)
+                        Style::default().fg(USER)
                     };
                     lines.push(Line::from(vec![
-                        Span::styled(
-                            label,
-                            Style::default().fg(if active { ACCENT } else { TEXT }),
-                        ),
+                        Span::styled(label, Style::default().fg(SYSTEM)),
                         Span::styled(shown, style),
                     ]));
                     if active && (index as u16) < inside.height {
@@ -274,9 +271,9 @@ impl Dialog {
                 let start = selected.saturating_sub(count.saturating_sub(1));
                 for (index, item) in items.iter().enumerate().skip(start).take(count) {
                     let style = if index == *selected {
-                        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+                        Style::default().fg(SYSTEM).add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default().fg(TEXT)
+                        Style::default().fg(SYSTEM)
                     };
                     lines.push(Line::from(Span::styled(
                         format!(
@@ -288,7 +285,7 @@ impl Dialog {
                     )));
                     lines.push(Line::from(Span::styled(
                         format!("  {} · {}", item.model, item.id),
-                        Style::default().fg(TEXT),
+                        Style::default().fg(SYSTEM),
                     )));
                 }
                 "↑↓ 选择 · Enter 恢复 · Esc 取消"
@@ -303,11 +300,7 @@ impl Dialog {
             } else {
                 &self.error
             })
-            .style(Style::default().fg(if self.error.is_empty() {
-                TEXT
-            } else {
-                ERROR
-            })),
+            .style(Style::default().fg(SYSTEM)),
             bottom,
         );
     }

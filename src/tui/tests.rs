@@ -186,7 +186,7 @@ fn activity_in_input_title_keeps_the_full_conversation_height() {
     let idle_scroll = ui.max_scroll;
     ui.start_task();
     ui.apply(Event::Status("正在生成工具命令".into()));
-    ui.editor.images.push(crate::provider::Image::png(b"test"));
+    ui.editor.paste_image(crate::provider::Image::png(b"test"));
     draw(&mut terminal, &mut ui, &footer).unwrap();
     assert_eq!(ui.max_scroll, idle_scroll);
     let title: String = terminal.backend().buffer().content[13 * 80..14 * 80]
@@ -195,7 +195,19 @@ fn activity_in_input_title_keeps_the_full_conversation_height() {
         .collect();
     let title = title.replace([' ', '─'], "");
     assert!(title.contains("正在生成工具命令"), "{title}");
-    assert!(title.contains("图片×1"));
+    assert!(!title.contains("图片×1"));
+    let input: String = terminal.backend().buffer().content[14 * 80..15 * 80]
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(input.replace(' ', "").contains("[图片#1]"));
+    assert_eq!(terminal.backend().buffer().content[13 * 80].fg, ACCENT);
+    assert_eq!(terminal.backend().buffer().content[13 * 80 + 4].fg, SYSTEM);
+    assert!(
+        terminal.backend().buffer().content[15 * 80..16 * 80]
+            .iter()
+            .all(|cell| cell.symbol() == "─")
+    );
     ui.finish_task();
     draw(&mut terminal, &mut ui, &footer).unwrap();
     assert_eq!(ui.max_scroll, idle_scroll);
@@ -488,28 +500,41 @@ fn restored_images_and_role_colors_match_live_messages() {
     use ratatui::backend::TestBackend;
     let messages = vec![
         Message::user("# 用户 **正文** `代码`", vec![Image::png(b"test")]),
-        Message::text("assistant", "# 模型 **正文** `代码`"),
+        Message::text("assistant", "模型普通正文\n\n# 模型 **正文** `代码`"),
         Message::tool("orphan", "工具输出".into()),
     ];
     let mut ui = Ui::new(&messages, Usage::default());
-    ui.editor.images.push(Image::png(b"draft"));
-    ui.editor.text = "输入".into();
+    ui.editor.insert("输入");
+    ui.editor.paste_image(Image::png(b"draft"));
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     let footer = Footer::new(
         &crate::config::Config::default(),
         std::path::Path::new("/tmp"),
     );
     draw(&mut terminal, &mut ui, &footer).unwrap();
-    for (entry, color) in ui.entries.iter().zip([USER, TEXT]) {
-        assert_eq!(entry.color, color);
-        assert!(
-            entry
-                .rendered
-                .iter()
-                .flat_map(|line| &line.spans)
-                .all(|span| span.style.fg == Some(color))
-        );
-    }
+    assert_eq!(ui.entries[0].color, USER);
+    assert!(
+        ui.entries[0]
+            .rendered
+            .iter()
+            .flat_map(|line| &line.spans)
+            .all(|span| span.style.fg == Some(USER))
+    );
+    assert_eq!(ui.entries[1].color, TEXT);
+    assert!(
+        ui.entries[1]
+            .rendered
+            .iter()
+            .flat_map(|line| &line.spans)
+            .any(|span| span.content.contains("模型普通正文") && span.style.fg == Some(TEXT))
+    );
+    assert!(
+        ui.entries[1]
+            .rendered
+            .iter()
+            .flat_map(|line| &line.spans)
+            .any(|span| span.content == "正文" && span.style.fg == Some(Color::Rgb(255, 121, 198)))
+    );
     assert_eq!(ui.entries[2].color, TOOL);
     assert_eq!(ui.entries[2].rendered[0].spans[0].style.fg, Some(TOOL));
     assert_eq!(ui.entries[2].rendered[0].spans[1].style.fg, Some(MUTED));
@@ -522,16 +547,16 @@ fn restored_images_and_role_colors_match_live_messages() {
             .iter()
             .any(|cell| cell.symbol() == "输" && cell.fg == USER)
     );
-    ui.editor.text.clear();
-    ui.editor.cursor = 0;
+    ui.editor.key(KeyCode::End.into());
     ui.editor.key(KeyCode::Backspace.into());
-    assert!(ui.editor.images.is_empty());
-    ui.editor.images.push(Image::png(b"draft"));
+    assert_eq!(ui.editor.text, "输入");
+    assert!(ui.editor.image_count() == 0);
+    ui.editor.paste_image(Image::png(b"draft"));
     ui.editor.key(crossterm::event::KeyEvent::new(
         KeyCode::Char('u'),
         KeyModifiers::CONTROL,
     ));
-    assert!(ui.editor.images.is_empty());
+    assert!(ui.editor.image_count() == 0);
 }
 
 #[test]
@@ -562,10 +587,23 @@ fn large_pastes_stay_compact_in_the_input_and_expand_for_submission() {
             .collect::<String>();
         assert!(text.contains("粘贴#1"), "width {width}: {text}");
         assert!(!text.contains("source-line-"));
-        if width >= 80 {
-            assert!(text.contains("F2展开粘贴内容"));
-        }
-        assert_eq!(ui.editor.take_text(), format!("分析：{content}，指出问题"));
+        assert!(!text.contains("F2"));
+        assert!(!text.contains("Ctrl-U"));
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(usize::from(width))
+                .nth(15)
+                .unwrap()
+                .iter()
+                .all(|cell| cell.symbol() == "─")
+        );
+        assert_eq!(
+            ui.editor.take_content().0,
+            format!("分析：{content}，指出问题")
+        );
         assert!(!ui.editor.has_pastes());
     }
 }

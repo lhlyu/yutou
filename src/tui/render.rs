@@ -11,7 +11,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use super::{
-    ACCENT, BACKGROUND, MUTED, TEXT, USER,
+    ACCENT, BACKGROUND, MUTED, SYSTEM, TEXT, USER,
     editor::clean,
     footer::{Footer, shorten},
     markdown,
@@ -63,7 +63,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
             format!(" 芋头 · {}", ui.status)
         };
         frame.render_widget(
-            Paragraph::new(title).style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Paragraph::new(title).style(Style::default().fg(SYSTEM).add_modifier(Modifier::BOLD)),
             areas[0],
         );
         let content_width = area.width.saturating_sub(2).max(1) as usize;
@@ -171,35 +171,21 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         let column = before_lines.last().map_or(0, |s| s.width()) as u16;
         let input_scroll = row.saturating_sub(areas[2].height.saturating_sub(3));
         let input_title = activity.as_deref().unwrap_or(&ui.status);
-        let input_title = if !ui.editor.images.is_empty() {
-            format!("{input_title} · 图片 × {}", ui.editor.images.len())
-        } else {
-            input_title.to_owned()
-        };
-        let input_title = format!(
-            "─── {} ",
-            shorten(&input_title, areas[2].width.saturating_sub(6) as usize)
-        );
+        let input_title = Line::from(vec![
+            Span::styled("─── ", Style::default().fg(ACCENT)),
+            Span::styled(
+                format!(
+                    "{} ",
+                    shorten(input_title, areas[2].width.saturating_sub(6) as usize)
+                ),
+                Style::default().fg(SYSTEM),
+            ),
+        ]);
         let block = Block::default()
             .borders(Borders::TOP | Borders::BOTTOM)
             .padding(Padding::horizontal(1))
             .border_style(Style::default().fg(ACCENT))
             .title(input_title);
-        let block = if ui.editor.has_pastes() {
-            block.title_bottom(if area.width >= 46 {
-                " F2 展开粘贴内容 · Ctrl-U 清空 "
-            } else {
-                " F2 展开 "
-            })
-        } else if !ui.editor.images.is_empty() {
-            block.title_bottom(if area.width >= 48 {
-                " 空输入时 Backspace 移除 · Ctrl-U 清空 "
-            } else {
-                " Ctrl-U 清空 "
-            })
-        } else {
-            block
-        };
         frame.render_widget(
             Paragraph::new(input_lines.join("\n"))
                 .style(Style::default().fg(USER))
@@ -218,7 +204,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                 Line::from(format!(" {path}")),
                 Line::from(format!(" {stats}")),
             ])
-            .style(Style::default().fg(TEXT)),
+            .style(Style::default().fg(SYSTEM)),
             areas[3],
         );
         if let Some(dialog) = &ui.dialog {

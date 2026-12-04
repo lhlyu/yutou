@@ -6,9 +6,26 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::tui::clean;
+use crate::tui::{TEXT, clean};
 
 const CODE_BG: Color = Color::Rgb(26, 33, 46);
+const STRONG: Color = Color::Rgb(255, 121, 198);
+const HEADING: Color = Color::Rgb(189, 147, 249);
+const LINK: Color = Color::Rgb(139, 233, 253);
+const CODE: Color = Color::Rgb(80, 250, 123);
+
+fn highlight(base: Color, color: Color) -> Color {
+    // Keep system notices and user messages in their own colors.
+    if base == TEXT { color } else { base }
+}
+
+fn inline_style(style: Style, base: Color, color: Color) -> Style {
+    if style.fg == Some(STRONG) {
+        style
+    } else {
+        style.fg(highlight(base, color))
+    }
+}
 
 pub fn render(source: &str, width: usize, base: Color) -> Vec<Line<'static>> {
     let source = clean(source);
@@ -34,20 +51,24 @@ fn render_events<'a>(
                 Tag::Heading { level, .. } => {
                     flush(&mut line, &mut out, width);
                     blank(&mut out);
-                    let mut style = normal.add_modifier(Modifier::BOLD);
+                    let mut style = normal
+                        .fg(highlight(base, HEADING))
+                        .add_modifier(Modifier::BOLD);
                     if level == pulldown_cmark::HeadingLevel::H1 {
                         style = style.add_modifier(Modifier::UNDERLINED);
                     }
                     styles.push(style);
                 }
-                Tag::Strong => {
-                    styles.push(styles.last().copied().unwrap().add_modifier(Modifier::BOLD))
-                }
-                Tag::Emphasis => styles.push(
+                Tag::Strong => styles.push(
                     styles
                         .last()
                         .copied()
                         .unwrap()
+                        .fg(highlight(base, STRONG))
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Tag::Emphasis => styles.push(
+                    inline_style(*styles.last().unwrap(), base, HEADING)
                         .add_modifier(Modifier::ITALIC),
                 ),
                 Tag::Strikethrough => styles.push(
@@ -60,10 +81,7 @@ fn render_events<'a>(
                 Tag::Link { dest_url, .. } => {
                     links.push((dest_url.to_string(), String::new()));
                     styles.push(
-                        styles
-                            .last()
-                            .copied()
-                            .unwrap()
+                        inline_style(*styles.last().unwrap(), base, LINK)
                             .add_modifier(Modifier::UNDERLINED),
                     );
                 }
@@ -134,7 +152,10 @@ fn render_events<'a>(
                         && !url.is_empty()
                         && url != label
                     {
-                        line.push(Span::styled(format!(" ({url})"), normal));
+                        line.push(Span::styled(
+                            format!(" ({url})"),
+                            inline_style(*styles.last().unwrap(), base, LINK),
+                        ));
                     }
                 }
                 TagEnd::Heading(_) => {
@@ -176,7 +197,7 @@ fn render_events<'a>(
                 }
                 line.push(Span::styled(
                     text.into_string(),
-                    styles.last().copied().unwrap().bg(CODE_BG),
+                    inline_style(*styles.last().unwrap(), base, CODE).bg(CODE_BG),
                 ));
             }
             Event::SoftBreak => line.push(Span::styled(" ", normal)),
@@ -288,7 +309,7 @@ fn indent(lines: Vec<Line<'static>>, first: &str, rest: &str, base: Color) -> Ve
 }
 
 fn render_code(source: &str, language: &str, width: usize, base: Color) -> Vec<Line<'static>> {
-    let style = Style::default().fg(base).bg(CODE_BG);
+    let style = Style::default().fg(highlight(base, CODE)).bg(CODE_BG);
     // The parser includes a final line terminator; interior empty lines belong to the code.
     let source = source.strip_suffix('\n').unwrap_or(source);
     let lines: Vec<_> = source
@@ -380,7 +401,10 @@ fn render_table<'a>(
                 let mut spans = Vec::new();
                 for line in rows[0].get(column).into_iter().flatten() {
                     spans.extend(line.spans.iter().cloned().map(|mut span| {
-                        span.style = span.style.add_modifier(Modifier::BOLD);
+                        span.style = span
+                            .style
+                            .fg(highlight(base, STRONG))
+                            .add_modifier(Modifier::BOLD);
                         span
                     }));
                 }
@@ -466,7 +490,10 @@ fn render_table<'a>(
                 spans.push(Span::styled(" ".repeat(left + 1), style));
                 spans.extend(line.spans.into_iter().map(|mut span| {
                     if index == 0 {
-                        span.style = span.style.add_modifier(Modifier::BOLD);
+                        span.style = span
+                            .style
+                            .fg(highlight(base, STRONG))
+                            .add_modifier(Modifier::BOLD);
                     }
                     span
                 }));
@@ -670,15 +697,46 @@ mod tests {
     }
 
     #[test]
-    fn every_markdown_span_uses_the_message_color() {
+    fn system_and_user_markdown_keep_their_message_colors() {
         let source = "# 标题\n\n**粗体** *斜体* ~~删除~~ `代码` [链接](https://example.test)\n\n> 引用\n\n- [x] 完成\n\n---\n\n```rust\nlet a = 1;\n```\n\n| 表头 |\n| --- |\n| 值 |";
-        for color in [crate::tui::USER, crate::tui::TOOL, TEXT] {
+        for color in [crate::tui::USER, crate::tui::SYSTEM] {
             let lines = render(source, 80, color);
             assert!(
                 lines
                     .iter()
                     .flat_map(|line| &line.spans)
                     .all(|span| span.style.fg == Some(color))
+            );
+        }
+    }
+
+    #[test]
+    fn model_markdown_highlights_syntax_without_recoloring_plain_text() {
+        let lines = render(
+            "plain **bold *nested* [strong-link](https://bold.test) `strong-code`** after *emphasis* [link](https://example.test) `code`\n\n# Heading\n\n| column |\n| --- |\n| value |",
+            120,
+            TEXT,
+        );
+        for (text, color) in [
+            ("plain", TEXT),
+            ("bold", STRONG),
+            ("nested", STRONG),
+            ("strong-link", STRONG),
+            ("strong-code", STRONG),
+            ("after", TEXT),
+            ("emphasis", HEADING),
+            ("link", LINK),
+            ("code", CODE),
+            ("Heading", HEADING),
+            ("column", STRONG),
+            ("value", TEXT),
+        ] {
+            assert!(
+                lines
+                    .iter()
+                    .flat_map(|line| &line.spans)
+                    .any(|span| span.content.contains(text) && span.style.fg == Some(color)),
+                "missing color for {text}"
             );
         }
     }

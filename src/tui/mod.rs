@@ -49,9 +49,10 @@ pub(crate) const BACKGROUND: Color = Color::Rgb(15, 17, 23);
 pub(crate) const TEXT: Color = Color::Rgb(240, 244, 248);
 pub(crate) const ACCENT: Color = Color::Rgb(0, 255, 255);
 const USER: Color = ACCENT;
-const TOOL: Color = Color::Rgb(101, 224, 161);
+pub(crate) const SYSTEM: Color = Color::Rgb(241, 250, 140);
+const TOOL: Color = SYSTEM;
 const MUTED: Color = Color::Rgb(148, 148, 148);
-pub(crate) const ERROR: Color = Color::Rgb(255, 139, 139);
+pub(crate) const ERROR: Color = SYSTEM;
 
 struct Guard(Arc<AtomicBool>);
 fn restore(active: &AtomicBool) {
@@ -101,7 +102,7 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut ui = Ui::new(&agent.session.messages, agent.session.meta.usage.clone());
     if let Some(instructions) = instructions {
-        ui.push(Content::Markdown, ACCENT, instructions);
+        ui.push(Content::Markdown, SYSTEM, instructions);
     }
     if agent.cfg.model.trim().is_empty() {
         ui.dialog = Some(Dialog::settings(&agent.cfg)?);
@@ -120,8 +121,8 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
         if paste_worker.as_ref().is_some_and(|task| task.is_finished()) {
             match paste_worker.take().unwrap().await {
                 Ok(Ok(clipboard::Paste::Image(image))) => {
-                    ui.editor.images.push(image);
-                    ui.status = format!("已添加图片 · 共 {} 张", ui.editor.images.len());
+                    ui.editor.paste_image(image);
+                    ui.status = format!("已添加图片 · 共 {} 张", ui.editor.image_count());
                 }
                 Ok(Ok(clipboard::Paste::Text(text))) => {
                     ui.editor.paste(&text);
@@ -246,17 +247,17 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
                             KeyCode::PageDown => ui.scroll_down(12),
                             KeyCode::Enter if key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) => ui.editor.insert("\n"),
                             KeyCode::Enter if paste_worker.is_some() => ui.status = "图片或文本正在粘贴，请稍后发送".into(),
-                            KeyCode::Enter if worker.is_none() && (!ui.editor.text.trim().is_empty() || !ui.editor.images.is_empty()) => {
+                            KeyCode::Enter if worker.is_none() && !ui.editor.text.trim().is_empty() => {
                                 ui.selection.clear();
-                                let task = ui.editor.take_text();
+                                let (task, images) = ui.editor.take_content();
                                 let trimmed = task.trim();
-                                if trimmed.is_empty() && ui.editor.images.is_empty() {
+                                if trimmed.is_empty() && images.is_empty() {
                                     ui.status = "消息为空".into();
                                     continue;
                                 }
                                 ui.scroll_back = 0;
                                 let mut agent = idle.take().unwrap();
-                                if trimmed.starts_with('/') {
+                                if trimmed.starts_with('/') && images.is_empty() {
                                     match command(&task, &mut agent, &home, &mut ui) {
                                         Ok(true) => quitting = true,
                                         Ok(false) => {},
@@ -264,7 +265,6 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
                                     }
                                     idle = Some(agent);
                                 } else {
-                                    let images = std::mem::take(&mut ui.editor.images);
                                     let message = Message::user(task, images);
                                     ui.push(Content::Markdown, USER, message.display_text());
                                     ui.start_task();

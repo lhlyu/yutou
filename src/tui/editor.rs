@@ -4,9 +4,16 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-struct PasteBlock {
+use crate::provider::Image;
+
+enum InlineContent {
+    Text(String),
+    Image(Image),
+}
+
+struct InlineBlock {
     range: Range<usize>,
-    content: String,
+    content: InlineContent,
 }
 
 #[derive(Default)]
@@ -14,9 +21,9 @@ pub(super) struct Editor {
     pub text: String,
     pub cursor: usize,
     pub selected: bool,
-    pub images: Vec<crate::provider::Image>,
-    pastes: Vec<PasteBlock>,
+    blocks: Vec<InlineBlock>,
     paste_counter: usize,
+    image_counter: usize,
 }
 impl Editor {
     pub fn selected(value: String) -> Self {
@@ -43,13 +50,28 @@ impl Editor {
             format!("{chars}字")
         };
         let marker = format!("[粘贴 #{} · {detail}]", self.paste_counter);
+        self.insert_block(&marker, InlineContent::Text(content));
+    }
+    pub fn paste_image(&mut self, image: Image) {
+        self.replace_selection();
+        self.image_counter += 1;
+        let marker = format!("[图片 #{}]", self.image_counter);
+        self.insert_block(&marker, InlineContent::Image(image));
+    }
+    fn insert_block(&mut self, marker: &str, content: InlineContent) {
         let start = self.cursor;
-        self.insert(&marker);
-        self.pastes.push(PasteBlock {
+        self.insert(marker);
+        self.blocks.push(InlineBlock {
             range: start..self.cursor,
             content,
         });
-        self.pastes.sort_by_key(|paste| paste.range.start);
+        self.blocks.sort_by_key(|block| block.range.start);
+    }
+    pub fn image_count(&self) -> usize {
+        self.blocks
+            .iter()
+            .filter(|block| matches!(block.content, InlineContent::Image(_)))
+            .count()
     }
     pub fn wrapped(&self, width: usize, cursor_only: bool) -> Vec<String> {
         let end = if cursor_only {
@@ -58,7 +80,7 @@ impl Editor {
             self.text.chars().count()
         };
         let text = &self.text[..self.byte_index(end)];
-        if self.pastes.is_empty() {
+        if self.blocks.is_empty() {
             return wrap(text, width);
         }
         let mut lines = vec![String::new()];
@@ -67,13 +89,13 @@ impl Editor {
         let mut graphemes = text.graphemes(true);
         while let Some(grapheme) = graphemes.next() {
             let mut segment = grapheme.to_owned();
-            if let Some(paste) = self
-                .pastes
+            if let Some(block) = self
+                .blocks
                 .iter()
-                .find(|paste| paste.range.start == position && paste.range.end <= end)
+                .find(|block| block.range.start == position && block.range.end <= end)
             {
                 segment = self.text
-                    [self.byte_index(paste.range.start)..self.byte_index(paste.range.end)]
+                    [self.byte_index(block.range.start)..self.byte_index(block.range.end)]
                     .to_owned();
                 for _ in 1..segment.graphemes(true).count() {
                     graphemes.next();
@@ -95,69 +117,93 @@ impl Editor {
                     if index > 0 {
                         lines.push(String::new());
                     }
-                    if let Some(last) = lines.last_mut() {
-                        *last = part;
-                    }
+                    *lines.last_mut().unwrap() = part;
                 }
-                column = lines.last().map(|l| l.width()).unwrap_or(0);
+                column = lines.last().unwrap().width();
             } else {
                 column += segment.width();
-                if let Some(last) = lines.last_mut() {
-                    last.push_str(&segment);
-                }
+                lines.last_mut().unwrap().push_str(&segment);
             }
         }
         lines
     }
     pub fn has_pastes(&self) -> bool {
-        !self.pastes.is_empty()
+        self.blocks
+            .iter()
+            .any(|block| matches!(block.content, InlineContent::Text(_)))
     }
     pub fn expanded_text(&self) -> String {
         let mut text = String::new();
         let mut start = 0;
-        for paste in &self.pastes {
-            let from = self.byte_index(paste.range.start);
+        for block in &self.blocks {
+            let from = self.byte_index(block.range.start);
             text.push_str(&self.text[start..from]);
-            text.push_str(&paste.content);
-            start = self.byte_index(paste.range.end);
+            if let InlineContent::Text(content) = &block.content {
+                text.push_str(content);
+            }
+            start = self.byte_index(block.range.end);
         }
         text.push_str(&self.text[start..]);
         text
     }
-    pub fn take_text(&mut self) -> String {
-        let text = if self.pastes.is_empty() {
-            std::mem::take(&mut self.text)
-        } else {
-            self.expanded_text()
-        };
-        self.clear_text();
-        text
+    pub fn take_content(&mut self) -> (String, Vec<Image>) {
+        let text = self.expanded_text();
+        let images = std::mem::take(&mut self.blocks)
+            .into_iter()
+            .filter_map(|block| match block.content {
+                InlineContent::Image(image) => Some(image),
+                InlineContent::Text(_) => None,
+            })
+            .collect();
+        self.clear();
+        (text, images)
     }
     fn expand_pastes(&mut self) {
-        if self.pastes.is_empty() {
+        if !self.has_pastes() {
             return;
         }
-        let text = self.expanded_text();
+        let mut text = String::new();
         let mut cursor = self.cursor;
-        for paste in &self.pastes {
-            if paste.range.end <= self.cursor {
-                cursor = cursor - paste.range.len() + paste.content.chars().count();
+        let mut start = 0;
+        for block in std::mem::take(&mut self.blocks) {
+            let from = self.byte_index(block.range.start);
+            let to = self.byte_index(block.range.end);
+            text.push_str(&self.text[start..from]);
+            match block.content {
+                InlineContent::Text(content) => {
+                    if block.range.end <= self.cursor {
+                        cursor = cursor - block.range.len() + content.chars().count();
+                    }
+                    text.push_str(&content);
+                }
+                InlineContent::Image(image) => {
+                    let position = text.chars().count();
+                    text.push_str(&self.text[from..to]);
+                    self.blocks.push(InlineBlock {
+                        range: position..position + block.range.len(),
+                        content: InlineContent::Image(image),
+                    });
+                }
             }
+            start = to;
         }
-        self.clear_text();
+        text.push_str(&self.text[start..]);
         self.text = text;
         self.cursor = cursor;
+        self.selected = false;
+        self.paste_counter = 0;
     }
-    fn clear_text(&mut self) {
+    fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
         self.selected = false;
-        self.pastes.clear();
+        self.blocks.clear();
         self.paste_counter = 0;
+        self.image_counter = 0;
     }
     fn replace_selection(&mut self) {
         if self.selected {
-            self.clear_text();
+            self.clear();
         }
     }
     fn byte_index(&self, position: usize) -> usize {
@@ -167,12 +213,12 @@ impl Editor {
             .map_or(self.text.len(), |(index, _)| index)
     }
     fn previous_position(&self) -> usize {
-        if let Some(paste) = self
-            .pastes
+        if let Some(block) = self
+            .blocks
             .iter()
-            .find(|paste| paste.range.start < self.cursor && self.cursor <= paste.range.end)
+            .find(|block| block.range.start < self.cursor && self.cursor <= block.range.end)
         {
-            return paste.range.start;
+            return block.range.start;
         }
         self.cursor.saturating_sub(
             self.text[..self.byte_index(self.cursor)]
@@ -182,12 +228,12 @@ impl Editor {
         )
     }
     fn next_position(&self) -> usize {
-        if let Some(paste) = self
-            .pastes
+        if let Some(block) = self
+            .blocks
             .iter()
-            .find(|paste| paste.range.start <= self.cursor && self.cursor < paste.range.end)
+            .find(|block| block.range.start <= self.cursor && self.cursor < block.range.end)
         {
-            return paste.range.end;
+            return block.range.end;
         }
         self.cursor
             + self.text[self.byte_index(self.cursor)..]
@@ -199,12 +245,12 @@ impl Editor {
         let from = self.byte_index(range.start);
         let to = self.byte_index(range.end);
         self.text.replace_range(from..to, "");
-        self.pastes.retain_mut(|paste| {
-            if paste.range.end <= range.start {
+        self.blocks.retain_mut(|block| {
+            if block.range.end <= range.start {
                 true
-            } else if paste.range.start >= range.end {
-                paste.range.start -= range.len();
-                paste.range.end -= range.len();
+            } else if block.range.start >= range.end {
+                block.range.start -= range.len();
+                block.range.end -= range.len();
                 true
             } else {
                 false
@@ -217,10 +263,10 @@ impl Editor {
         let count = text.chars().count();
         let index = self.byte_index(self.cursor);
         self.text.insert_str(index, text);
-        for paste in &mut self.pastes {
-            if paste.range.start >= self.cursor {
-                paste.range.start += count;
-                paste.range.end += count;
+        for block in &mut self.blocks {
+            if block.range.start >= self.cursor {
+                block.range.start += count;
+                block.range.end += count;
             }
         }
         self.cursor += count;
@@ -232,10 +278,7 @@ impl Editor {
                 self.selected = true;
                 self.cursor = self.text.chars().count();
             }
-            KeyCode::Char('u') if ctrl => {
-                self.images.clear();
-                self.clear_text();
-            }
+            KeyCode::Char('u') if ctrl => self.clear(),
             KeyCode::F(2) => self.expand_pastes(),
             KeyCode::Char(ch) if !ctrl => self.insert(&ch.to_string()),
             KeyCode::Left => {
@@ -254,10 +297,7 @@ impl Editor {
                 self.selected = false;
                 self.cursor = self.text.chars().count();
             }
-            KeyCode::Backspace | KeyCode::Delete if self.selected => self.clear_text(),
-            KeyCode::Backspace if self.text.is_empty() && !self.images.is_empty() => {
-                self.images.pop();
-            }
+            KeyCode::Backspace | KeyCode::Delete if self.selected => self.clear(),
             KeyCode::Backspace if self.cursor > 0 => {
                 self.delete(self.previous_position()..self.cursor);
             }
@@ -334,7 +374,7 @@ mod tests {
             editor.paste(&text);
             assert_eq!(editor.text, marker);
             assert_eq!(editor.expanded_text(), text);
-            assert_eq!(editor.take_text(), text);
+            assert_eq!(editor.take_content().0, text);
             assert!(editor.text.is_empty());
             assert!(!editor.has_pastes());
         }
@@ -389,7 +429,7 @@ mod tests {
         assert_eq!(editor.text, format!("{content} trailing"));
         assert_eq!(editor.cursor, editor.text.chars().count());
         assert!(!editor.has_pastes());
-        assert_eq!(editor.take_text(), format!("{content} trailing"));
+        assert_eq!(editor.take_content().0, format!("{content} trailing"));
     }
 
     #[test]
@@ -404,11 +444,97 @@ mod tests {
         );
         editor.key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
         editor.insert("replaced");
-        assert_eq!(editor.take_text(), "replaced");
+        assert_eq!(editor.take_content().0, "replaced");
         editor.paste(&"b".repeat(1001));
         editor.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
         editor.insert(literal);
-        assert_eq!(editor.take_text(), literal);
+        assert_eq!(editor.take_content().0, literal);
+    }
+
+    #[test]
+    fn image_placeholders_are_atomic_and_keep_image_data_out_of_the_text() {
+        let first = Image::png(b"first-image");
+        let second = Image::png(b"second-image");
+        let expected = [first.data.clone(), second.data.clone()];
+        let mut editor = Editor::default();
+        editor.insert("分析 ");
+        editor.paste_image(first);
+        let end = editor.cursor;
+        editor.key(KeyCode::Left.into());
+        assert_eq!(editor.cursor, 3);
+        editor.key(KeyCode::Right.into());
+        assert_eq!(editor.cursor, end);
+        editor.insert(" 与 ");
+        editor.paste_image(second);
+        editor.insert("[图片 #3]");
+        assert_eq!(editor.image_count(), 2);
+        assert!(editor.text.contains("[图片 #1]"));
+        assert!(editor.text.contains("[图片 #2]"));
+        let (text, images) = editor.take_content();
+        assert_eq!(text, "分析  与 [图片 #3]");
+        assert_eq!(
+            images.iter().map(|image| &image.data).collect::<Vec<_>>(),
+            expected.iter().collect::<Vec<_>>()
+        );
+        assert!(editor.text.is_empty());
+        assert_eq!(editor.image_count(), 0);
+        editor.paste_image(Image::png(b"image-only"));
+        let (text, images) = editor.take_content();
+        assert!(text.is_empty());
+        assert_eq!(images.len(), 1);
+    }
+
+    #[test]
+    fn deleting_or_replacing_image_markers_removes_the_attachments() {
+        let mut editor = Editor::default();
+        editor.insert("before ");
+        editor.paste_image(Image::png(b"delete"));
+        editor.insert(" after");
+        editor.key(KeyCode::Home.into());
+        for _ in 0..7 {
+            editor.key(KeyCode::Right.into());
+        }
+        editor.key(KeyCode::Delete.into());
+        assert_eq!(editor.text, "before  after");
+        assert_eq!(editor.image_count(), 0);
+        for key in [
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+        ] {
+            editor.paste_image(Image::png(b"clear"));
+            editor.key(key);
+            editor.insert("replacement");
+            assert_eq!(editor.image_count(), 0);
+        }
+        editor.paste_image(Image::png(b"backspace"));
+        editor.key(KeyCode::Backspace.into());
+        assert_eq!(editor.image_count(), 0);
+    }
+
+    #[test]
+    fn expanding_text_pastes_preserves_image_markers_and_cursor_positions() {
+        let first = "中文👩‍💻\n".repeat(12);
+        let second = "\n".repeat(11);
+        let mut editor = Editor::default();
+        editor.paste(&first);
+        editor.paste_image(Image::png(b"keep"));
+        editor.paste(&second);
+        editor.insert(" after");
+        editor.key(KeyCode::Home.into());
+        editor.key(KeyCode::Right.into());
+        editor.key(KeyCode::Right.into());
+        editor.key(KeyCode::F(2).into());
+        assert_eq!(editor.text, format!("{first}[图片 #1]{second} after"));
+        assert_eq!(
+            editor.cursor,
+            first.chars().count() + "[图片 #1]".chars().count()
+        );
+        assert_eq!(editor.image_count(), 1);
+        assert!(!editor.has_pastes());
+        editor.key(KeyCode::Backspace.into());
+        let (text, images) = editor.take_content();
+        assert_eq!(text, format!("{first}{second} after"));
+        assert!(images.is_empty());
     }
 
     #[test]
