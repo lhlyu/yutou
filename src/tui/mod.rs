@@ -12,6 +12,10 @@ mod tests;
 
 use std::{
     io::{self, IsTerminal},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -23,6 +27,7 @@ use crossterm::{
         MouseButton, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
+    style::{Attribute, ResetColor, SetAttribute},
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use futures_util::StreamExt;
@@ -47,21 +52,26 @@ const USER: Color = Color::Rgb(125, 183, 255);
 const TOOL: Color = Color::Rgb(101, 224, 161);
 pub(crate) const ERROR: Color = Color::Rgb(255, 139, 139);
 
-struct Guard;
-fn restore() {
-    let _ = disable_raw_mode();
+struct Guard(Arc<AtomicBool>);
+fn restore(active: &AtomicBool) {
+    if !active.swap(false, Ordering::AcqRel) {
+        return;
+    }
     let _ = execute!(
         io::stdout(),
         DisableMouseCapture,
         PopKeyboardEnhancementFlags,
-        LeaveAlternateScreen,
         DisableBracketedPaste,
+        SetAttribute(Attribute::Reset),
+        ResetColor,
+        LeaveAlternateScreen,
         crossterm::cursor::Show
     );
+    let _ = disable_raw_mode();
 }
 impl Drop for Guard {
     fn drop(&mut self) {
-        restore();
+        restore(&self.0);
     }
 }
 
@@ -72,7 +82,7 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
         bail!("Use yutou -p 'task' outside a terminal");
     }
     enable_raw_mode()?;
-    let _guard = Guard;
+    let guard = Guard(Arc::new(AtomicBool::new(true)));
     execute!(
         io::stdout(),
         EnterAlternateScreen,
@@ -81,8 +91,9 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
         PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
     )?;
     let hook = std::panic::take_hook();
+    let active = Arc::clone(&guard.0);
     std::panic::set_hook(Box::new(move |info| {
-        restore();
+        restore(&active);
         hook(info);
     }));
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
