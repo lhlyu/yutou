@@ -11,7 +11,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use super::{
-    ACCENT, BACKGROUND, TEXT, USER,
+    ACCENT, BACKGROUND, MUTED, TEXT, USER,
     editor::clean,
     footer::{Footer, shorten},
     markdown,
@@ -96,14 +96,24 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                         let label = if entry.expanded {
                             label
                         } else {
-                            format!("{label} · {}", text.lines().next().unwrap_or(""))
+                            format!("{label} · ")
                         };
-                        let mut lines = vec![Line::from(Span::styled(
+                        let mut summary = Line::from(Span::styled(
                             shorten(&label, content_width),
                             Style::default().fg(entry.color),
-                        ))];
+                        ));
+                        if !entry.expanded {
+                            summary.spans.push(Span::styled(
+                                shorten(
+                                    text.lines().next().unwrap_or(""),
+                                    content_width.saturating_sub(summary.width()),
+                                ),
+                                Style::default().fg(MUTED),
+                            ));
+                        }
+                        let mut lines = vec![summary];
                         if entry.expanded {
-                            lines.extend(markdown::plain(&text, content_width, entry.color));
+                            lines.extend(markdown::plain(&text, content_width, MUTED));
                         }
                         lines
                     }

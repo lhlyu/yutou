@@ -50,6 +50,7 @@ pub(crate) const TEXT: Color = Color::Rgb(240, 244, 248);
 pub(crate) const ACCENT: Color = Color::Rgb(125, 183, 255);
 const USER: Color = Color::Rgb(125, 183, 255);
 const TOOL: Color = Color::Rgb(101, 224, 161);
+const MUTED: Color = Color::Rgb(148, 148, 148);
 pub(crate) const ERROR: Color = Color::Rgb(255, 139, 139);
 
 struct Guard(Arc<AtomicBool>);

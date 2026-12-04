@@ -281,6 +281,8 @@ fn tool_cards_collapse_expand_and_restore_as_one_record() {
     assert!(!text(&terminal).contains("first"));
     assert!(!text(&terminal).contains("second"));
     assert_eq!(ui.entries[0].rendered.len(), 1);
+    assert_eq!(ui.entries[0].rendered[0].spans[0].style.fg, Some(TOOL));
+    assert_eq!(ui.entries[0].rendered[0].spans[1].style.fg, Some(MUTED));
     let area = ui.tool_hits[0].area;
     assert_eq!(area.height, 1);
     ui.toggle_tool(area.x, area.y);
@@ -289,6 +291,15 @@ fn tool_cards_collapse_expand_and_restore_as_one_record() {
     assert!(text(&terminal).contains("second"));
     assert!(text(&terminal).contains("▾ 6 lines"));
     assert_eq!(ui.entries[0].rendered.len(), 7);
+    assert_eq!(ui.entries[0].rendered[0].spans[0].style.fg, Some(TOOL));
+    assert!(
+        ui.entries[0]
+            .rendered
+            .iter()
+            .skip(1)
+            .flat_map(|line| &line.spans)
+            .all(|span| span.style.fg == Some(MUTED))
+    );
     let area = ui.tool_hits[0].area;
     ui.toggle_tool(area.right() - 1, area.y);
     draw(&mut terminal, &mut ui, &footer).unwrap();
@@ -373,7 +384,7 @@ fn restored_images_and_role_colors_match_live_messages() {
         std::path::Path::new("/tmp"),
     );
     draw(&mut terminal, &mut ui, &footer).unwrap();
-    for (entry, color) in ui.entries.iter().zip([USER, TEXT, TOOL]) {
+    for (entry, color) in ui.entries.iter().zip([USER, TEXT]) {
         assert_eq!(entry.color, color);
         assert!(
             entry
@@ -383,6 +394,9 @@ fn restored_images_and_role_colors_match_live_messages() {
                 .all(|span| span.style.fg == Some(color))
         );
     }
+    assert_eq!(ui.entries[2].color, TOOL);
+    assert_eq!(ui.entries[2].rendered[0].spans[0].style.fg, Some(TOOL));
+    assert_eq!(ui.entries[2].rendered[0].spans[1].style.fg, Some(MUTED));
     assert!(ui.entries[0].text.contains("[图片 × 1]"));
     assert!(
         terminal
