@@ -261,7 +261,8 @@ impl Dialog {
                         Span::styled(shown, style),
                     ]));
                     if active && (index as u16) < inside.height {
-                        let cursor_x = (inside.x + 12 + column).min(inside.right().saturating_sub(1));
+                        let cursor_x =
+                            (inside.x + 12 + column).min(inside.right().saturating_sub(1));
                         let cursor_y = inside.y + index as u16;
                         frame.set_cursor_position((cursor_x, cursor_y));
                     }
