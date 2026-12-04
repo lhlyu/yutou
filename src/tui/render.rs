@@ -87,22 +87,23 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                     Content::Markdown => markdown::render(&entry.text, content_width, entry.color),
                     Content::Tool => {
                         let text = clean(&entry.text);
-                        let mut lines = markdown::plain(&text, content_width, entry.color);
-                        let rest = lines.split_off(lines.len().min(2));
-                        while lines.len() < 2 {
-                            lines.push(Line::default());
-                        }
-                        lines.push(Line::from(Span::styled(
-                            format!(
-                                "{} {} lines · {}",
-                                if entry.expanded { "▾" } else { "▸" },
-                                text.lines().count().max(1),
-                                if entry.expanded { "折叠" } else { "展开" }
-                            ),
+                        let label = format!(
+                            "{} {} lines · {}",
+                            if entry.expanded { "▾" } else { "▸" },
+                            text.lines().count().max(1),
+                            if entry.expanded { "折叠" } else { "展开" }
+                        );
+                        let label = if entry.expanded {
+                            label
+                        } else {
+                            format!("{label} · {}", text.lines().next().unwrap_or(""))
+                        };
+                        let mut lines = vec![Line::from(Span::styled(
+                            shorten(&label, content_width),
                             Style::default().fg(entry.color),
-                        )));
+                        ))];
                         if entry.expanded {
-                            lines.extend(rest);
+                            lines.extend(markdown::plain(&text, content_width, entry.color));
                         }
                         lines
                     }
@@ -136,13 +137,13 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         for (index, entry) in ui.entries.iter().enumerate() {
             if matches!(entry.content, Content::Tool) {
                 let first = top.max(start);
-                let last = (top + 3).min(start + content_area.height as usize);
+                let last = (top + 1).min(start + content_area.height as usize);
                 if first < last {
                     ui.tool_hits.push(ToolHit {
                         area: Rect::new(
-                            content_area.x + 1,
+                            content_area.x,
                             content_area.y + (first - start) as u16,
-                            content_width as u16,
+                            content_area.width,
                             (last - first) as u16,
                         ),
                         entry: index,

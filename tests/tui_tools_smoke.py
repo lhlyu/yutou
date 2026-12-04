@@ -43,7 +43,9 @@ def main():
             terminal.send('scroll\r')
             terminal.wait(lambda: any('82 lines' in line for line in screen()), 'collapsed tool record')
             time.sleep(.1)
+            assert not any('scroll-line-001' in line for line in screen())
             assert not any('scroll-line-002' in line for line in screen())
+            assert sum('82 lines' in line for line in screen()) == 1
             click_summary()
             terminal.wait(lambda: any('scroll-line-002' in line for line in screen()), 'mouse expansion')
             lines = screen()

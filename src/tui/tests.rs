@@ -277,17 +277,24 @@ fn tool_cards_collapse_expand_and_restore_as_one_record() {
             .join("\n")
     };
     assert!(text(&terminal).contains("6 lines"));
-    assert!(text(&terminal).contains("first"));
+    assert!(text(&terminal).contains("$ echo test"));
+    assert!(!text(&terminal).contains("first"));
     assert!(!text(&terminal).contains("second"));
+    assert_eq!(ui.entries[0].rendered.len(), 1);
     let area = ui.tool_hits[0].area;
-    ui.toggle_tool(area.x, area.y + 2);
+    assert_eq!(area.height, 1);
+    ui.toggle_tool(area.x, area.y);
     draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert!(text(&terminal).contains("first"));
     assert!(text(&terminal).contains("second"));
     assert!(text(&terminal).contains("▾ 6 lines"));
+    assert_eq!(ui.entries[0].rendered.len(), 7);
     let area = ui.tool_hits[0].area;
-    ui.toggle_tool(area.x, area.y + 2);
+    ui.toggle_tool(area.right() - 1, area.y);
     draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert!(!text(&terminal).contains("first"));
     assert!(!text(&terminal).contains("second"));
+    assert_eq!(ui.entries[0].rendered.len(), 1);
     let call = serde_json::from_value(serde_json::json!({"role":"assistant", "content":null,
         "tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"echo test\"}"}}]})).unwrap();
     let restored = Ui::new(
@@ -304,6 +311,48 @@ fn tool_cards_collapse_expand_and_restore_as_one_record() {
             .contains("$ echo test\nfirst\nsecond")
     );
     assert!(!restored.entries[0].expanded);
+}
+
+#[test]
+fn long_tool_previews_stay_on_one_line_without_losing_the_expanded_content() {
+    use crate::agent::Event;
+    use ratatui::backend::TestBackend;
+    use unicode_width::UnicodeWidthStr;
+
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    for width in [24, 40, 80] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        let mut ui = Ui::new(&[], Usage::default());
+        ui.entries.clear();
+        let command = format!(
+            "cat > /tmp/{}.py <<'PY'\n{}\nPY",
+            "工具".repeat(40),
+            "中文👩‍💻".repeat(40)
+        );
+        ui.apply(Event::ToolStart(command));
+        ui.apply(Event::ToolEnd("hidden-output".into()));
+        let original = ui.entries[0].text.clone();
+        draw(&mut terminal, &mut ui, &footer).unwrap();
+        assert_eq!(ui.entries[0].rendered.len(), 1);
+        let preview = ui.entries[0].rendered[0].to_string();
+        assert!(preview.starts_with("▸ 4 lines"));
+        assert!(preview.ends_with('…'));
+        assert!(preview.width() <= usize::from(width) - 2);
+        let area = ui.tool_hits[0].area;
+        ui.toggle_tool(area.x, area.y);
+        draw(&mut terminal, &mut ui, &footer).unwrap();
+        assert!(ui.entries[0].expanded);
+        assert!(
+            ui.entries[0]
+                .rendered
+                .iter()
+                .any(|line| line.to_string().contains("hidden-output"))
+        );
+        assert_eq!(ui.entries[0].text, original);
+    }
 }
 
 #[test]
