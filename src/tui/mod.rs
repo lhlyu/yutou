@@ -215,7 +215,7 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
                             && let Some(task) = paste_worker.take()
                         {
                             task.abort();
-                            if worker.is_none() { ui.status = "Ready".into(); }
+                            if worker.is_none() { ui.status = "已取消".into(); }
                         }
                         match key.code {
                             KeyCode::Char('c') if ctrl && ui.selection.text().is_some() => {

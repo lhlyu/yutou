@@ -138,17 +138,32 @@ impl Dialog {
                 }
                 KeyCode::Enter => {
                     if !*settings {
+                        let model = fields[0].editor.text.trim();
+                        if model.is_empty() {
+                            self.error = "请选择或输入模型".into();
+                            return Ok(None);
+                        }
                         return Ok(Some(Action::Model {
-                            model: fields[0].editor.text.trim().into(),
+                            model: model.into(),
                             thinking: fields[1].editor.text.trim().into(),
                         }));
+                    }
+                    let model = fields[2].editor.text.trim();
+                    if model.is_empty() {
+                        self.error = "模型不能为空".into();
+                        return Ok(None);
+                    }
+                    let base_url = fields[0].editor.text.trim();
+                    if base_url.is_empty() {
+                        self.error = "网关地址不能为空".into();
+                        return Ok(None);
                     }
                     let api = Api::from_str(fields[3].editor.text.trim(), true)
                         .map_err(anyhow::Error::msg)?;
                     return Ok(Some(Action::Settings {
-                        base_url: fields[0].editor.text.trim().into(),
+                        base_url: base_url.into(),
                         key: fields[1].editor.text.trim().into(),
-                        model: fields[2].editor.text.trim().into(),
+                        model: model.into(),
                         api,
                         thinking: fields[4].editor.text.trim().into(),
                     }));
