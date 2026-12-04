@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File, OpenOptions},
+    io::ErrorKind,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -13,6 +14,18 @@ use crate::{
     config::{Api, Config},
     provider::{Message, Usage},
 };
+
+const AGENTS_GUIDANCE: &str = "\
+The AGENTS.md files below are loaded automatically, global first and working-directory second.
+Global instructions apply across projects; directory instructions apply only to that directory and its descendants.
+Explicit user requests take precedence over these files. More specific directory instructions override general ones
+on the same subject within their scope; they do not apply to sibling directories.
+Before reading or modifying a file below the working directory, use bash to check every directory along the path
+to the target file's directory for AGENTS.md, starting at the working directory. Read these outermost to innermost.
+Use the target file's path even when the command does not change directories. Outside the working directory, check
+for applicable AGENTS.md files there before accessing files. Do not recursively scan unrelated directories.
+Do not reread instructions already present in the current context. If history is shortened, reread any applicable
+instructions that are no longer in context before continuing.\n";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Metadata {
@@ -126,10 +139,44 @@ impl Session {
     pub fn prompt(&self) -> Result<String> {
         let text = fs::read_to_string(self.dir.join("prompt.md"))
             .context("Cannot read session prompt.md")?;
-        Ok(text.replace(
+        let mut prompt = text.replace(
             "{transcript_path}",
             &self.dir.join("transcript.json").to_string_lossy(),
-        ))
+        );
+        // Assemble at request time so saved prompts in resumed sessions receive the same rules and fresh files.
+        prompt.push_str(&format!(
+            "\n\n<environment>\ncwd: {}\n</environment>\n\n{AGENTS_GUIDANCE}",
+            self.meta.cwd.display()
+        ));
+        let home = self
+            .dir
+            .ancestors()
+            .nth(2)
+            .expect("Session directory must be inside home/sessions");
+        let mut loaded = HashSet::new();
+        for (tag, path) in [
+            ("user_instructions", home.join("AGENTS.md")),
+            ("project_instructions", self.meta.cwd.join("AGENTS.md")),
+        ] {
+            let canonical = match path.canonicalize() {
+                Ok(path) => path,
+                Err(err) if err.kind() == ErrorKind::NotFound => continue,
+                Err(err) => {
+                    return Err(err)
+                        .with_context(|| format!("Cannot locate instructions {}", path.display()));
+                }
+            };
+            if !loaded.insert(canonical) {
+                continue;
+            }
+            let text = fs::read_to_string(&path)
+                .with_context(|| format!("Cannot read instructions {}", path.display()))?;
+            prompt.push_str(&format!(
+                "\n<{tag} path=\"{}\">\n{text}\n</{tag}>\n",
+                path.display()
+            ));
+        }
+        Ok(prompt)
     }
     pub fn reload(&mut self) -> Result<()> {
         let path = self.dir.join("transcript.json");

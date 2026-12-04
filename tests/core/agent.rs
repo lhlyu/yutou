@@ -61,6 +61,59 @@ async fn agent_executes_tools_updates_context_and_resumes() {
 }
 
 #[tokio::test]
+async fn instructions_refresh_between_tool_steps_without_changing_user_messages() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let cwd = tmp.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let server = Mock::new(vec![
+        (
+            "application/json",
+            chat(&assistant_call(
+                "c1",
+                "printf 'project version two' > AGENTS.md",
+            ))
+            .to_string(),
+        ),
+        (
+            "application/json",
+            chat(&Message::text("assistant", "done")).to_string(),
+        ),
+    ]);
+    let cfg = Config {
+        base_url: server.url.clone(),
+        ..config()
+    };
+    let session = Session::create(&home, &cwd, &cfg).unwrap();
+    std::fs::write(home.join("AGENTS.md"), "global rules").unwrap();
+    std::fs::write(cwd.join("AGENTS.md"), "project version one").unwrap();
+    let mut agent = Agent { cfg, session };
+    let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+    agent
+        .run("update project rules", &tx, &CancellationToken::new())
+        .await
+        .unwrap();
+
+    let first = server.request();
+    let second = server.request();
+    let first_prompt = first["messages"][0]["content"].as_str().unwrap();
+    let second_prompt = second["messages"][0]["content"].as_str().unwrap();
+    assert!(first_prompt.contains("global rules"));
+    assert!(first_prompt.contains("project version one"));
+    assert!(second_prompt.contains("global rules"));
+    assert!(second_prompt.contains("project version two"));
+    assert!(!second_prompt.contains("project version one"));
+    assert_eq!(first["messages"][1]["content"], "update project rules");
+    assert_eq!(second["messages"][1]["content"], "update project rules");
+    assert_eq!(agent.session.meta.title, "update project rules");
+    assert_eq!(agent.session.messages.len(), 4);
+    assert_eq!(
+        agent.session.messages[0].content.as_deref(),
+        Some("update project rules")
+    );
+}
+
+#[tokio::test]
 async fn image_only_tasks_reach_the_model_and_survive_session_resume() {
     use yutou::provider::Image;
     let tmp = TempDir::new().unwrap();
