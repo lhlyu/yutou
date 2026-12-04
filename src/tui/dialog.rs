@@ -115,10 +115,9 @@ impl Dialog {
         if let Kind::Form {
             fields, selected, ..
         } = &mut self.kind
+            && let Some(field) = fields.get_mut(*selected)
         {
-            fields[*selected]
-                .editor
-                .insert(&clean(text).replace('\n', ""));
+            field.editor.insert(&clean(text).replace('\n', ""));
         }
     }
     pub fn key(&mut self, key: KeyEvent) -> Result<Option<Action>> {
@@ -242,8 +241,9 @@ impl Dialog {
                         Span::styled(shown, style),
                     ]));
                     if active && (index as u16) < inside.height {
-                        frame
-                            .set_cursor_position((inside.x + 12 + column, inside.y + index as u16));
+                        let cursor_x = (inside.x + 12 + column).min(inside.right().saturating_sub(1));
+                        let cursor_y = inside.y + index as u16;
+                        frame.set_cursor_position((cursor_x, cursor_y));
                     }
                 }
                 "Tab / ↑↓ 切换 · 输入替换 · Enter 保存 · Esc 取消"

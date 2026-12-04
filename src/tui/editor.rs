@@ -95,12 +95,16 @@ impl Editor {
                     if index > 0 {
                         lines.push(String::new());
                     }
-                    *lines.last_mut().unwrap() = part;
+                    if let Some(last) = lines.last_mut() {
+                        *last = part;
+                    }
                 }
-                column = lines.last().unwrap().width();
+                column = lines.last().map(|l| l.width()).unwrap_or(0);
             } else {
                 column += segment.width();
-                lines.last_mut().unwrap().push_str(&segment);
+                if let Some(last) = lines.last_mut() {
+                    last.push_str(&segment);
+                }
             }
         }
         lines
@@ -284,7 +288,9 @@ pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
             lines.push(String::new());
             col = 0;
         }
-        lines.last_mut().unwrap().push_str(grapheme);
+        if let Some(last) = lines.last_mut() {
+            last.push_str(grapheme);
+        }
         col += w;
     }
     lines
