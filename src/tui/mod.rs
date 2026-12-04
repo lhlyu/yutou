@@ -100,7 +100,9 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
     }));
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut ui = Ui::new(&agent.session.messages, agent.session.meta.usage.clone());
-    ui.push(Content::Markdown, ACCENT, instructions);
+    if let Some(instructions) = instructions {
+        ui.push(Content::Markdown, ACCENT, instructions);
+    }
     if agent.cfg.model.trim().is_empty() {
         ui.dialog = Some(Dialog::settings(&agent.cfg)?);
     }

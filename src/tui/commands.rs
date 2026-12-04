@@ -116,7 +116,9 @@ pub(super) fn apply_action(
                 ACCENT,
                 "已恢复会话，可以继续发送消息。".into(),
             );
-            ui.push(Content::Markdown, ACCENT, instructions);
+            if let Some(instructions) = instructions {
+                ui.push(Content::Markdown, ACCENT, instructions);
+            }
         }
     }
     Ok(())
@@ -144,11 +146,9 @@ pub(super) fn command(
             agent.cfg.save(home)?;
             agent.session = Session::create(home, &agent.session.meta.cwd, &agent.cfg)?;
             *ui = Ui::new(&[], Usage::default());
-            ui.push(
-                Content::Markdown,
-                ACCENT,
-                agent.session.instruction_summary()?,
-            );
+            if let Some(instructions) = agent.session.instruction_summary()? {
+                ui.push(Content::Markdown, ACCENT, instructions);
+            }
         }
         "/model" if arg.trim().is_empty() => ui.dialog = Some(Dialog::model(&agent.cfg)),
         "/model" => apply_action(
@@ -212,7 +212,7 @@ mod tests {
         std::fs::write(home.join("AGENTS.md"), "global rules").unwrap();
         std::fs::write(cwd.join("AGENTS.md"), "project rules").unwrap();
         let id = session.meta.id.clone();
-        let expected = session.instruction_summary().unwrap();
+        let expected = session.instruction_summary().unwrap().unwrap();
         let mut agent = Agent { cfg, session };
         let mut ui = Ui::new(&[], Usage::default());
         command("/new", &mut agent, &home, &mut ui).unwrap();

@@ -165,10 +165,10 @@ impl Session {
         }
         Ok(prompt)
     }
-    pub(crate) fn instruction_summary(&self) -> Result<String> {
+    pub(crate) fn instruction_summary(&self) -> Result<Option<String>> {
         let instructions = self.instructions()?;
         if instructions.is_empty() {
-            return Ok("AGENTS.md：未找到可加载的规则文件。".into());
+            return Ok(None);
         }
         let mut summary = "已加载 AGENTS.md（按注入顺序）：\n".to_owned();
         for instruction in instructions {
@@ -179,7 +179,7 @@ impl Session {
             };
             summary.push_str(&format!("\n- {scope}：`{}`", instruction.path.display()));
         }
-        Ok(summary)
+        Ok(Some(summary))
     }
     fn instructions(&self) -> Result<Vec<Instruction>> {
         let home = self
@@ -407,13 +407,10 @@ mod tests {
         let cwd = temp.path().join("project");
         fs::create_dir(&cwd).unwrap();
         let session = Session::create(&home, &cwd, &Config::default()).unwrap();
-        assert_eq!(
-            session.instruction_summary().unwrap(),
-            "AGENTS.md：未找到可加载的规则文件。"
-        );
+        assert!(session.instruction_summary().unwrap().is_none());
         fs::write(home.join("AGENTS.md"), "global rules").unwrap();
         fs::write(cwd.join("AGENTS.md"), "project rules").unwrap();
-        let summary = session.instruction_summary().unwrap();
+        let summary = session.instruction_summary().unwrap().unwrap();
         assert_eq!(
             summary,
             format!(
@@ -434,7 +431,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let session = Session::create(temp.path(), temp.path(), &Config::default()).unwrap();
         fs::write(temp.path().join("AGENTS.md"), "shared rules").unwrap();
-        let summary = session.instruction_summary().unwrap();
+        let summary = session.instruction_summary().unwrap().unwrap();
         assert_eq!(summary.matches("- 全局：").count(), 1);
         assert!(!summary.contains("- 项目："));
         assert_eq!(session.prompt().unwrap().matches("shared rules").count(), 1);
