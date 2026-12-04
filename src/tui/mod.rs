@@ -82,6 +82,7 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         bail!("Use yutou -p 'task' outside a terminal");
     }
+    let instructions = agent.session.instruction_summary()?;
     enable_raw_mode()?;
     let guard = Guard(Arc::new(AtomicBool::new(true)));
     execute!(
@@ -99,6 +100,7 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
     }));
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut ui = Ui::new(&agent.session.messages, agent.session.meta.usage.clone());
+    ui.push(Content::Markdown, ACCENT, instructions);
     if agent.cfg.model.trim().is_empty() {
         ui.dialog = Some(Dialog::settings(&agent.cfg)?);
     }

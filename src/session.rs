@@ -43,6 +43,12 @@ pub struct Metadata {
     pub title: String,
 }
 
+struct Instruction {
+    tag: &'static str,
+    path: PathBuf,
+    text: String,
+}
+
 pub struct Session {
     pub dir: PathBuf,
     pub meta: Metadata,
@@ -148,11 +154,40 @@ impl Session {
             "\n\n<environment>\ncwd: {}\n</environment>\n\n{AGENTS_GUIDANCE}",
             self.meta.cwd.display()
         ));
+        for instruction in self.instructions()? {
+            prompt.push_str(&format!(
+                "\n<{} path=\"{}\">\n{}\n</{}>\n",
+                instruction.tag,
+                instruction.path.display(),
+                instruction.text,
+                instruction.tag
+            ));
+        }
+        Ok(prompt)
+    }
+    pub(crate) fn instruction_summary(&self) -> Result<String> {
+        let instructions = self.instructions()?;
+        if instructions.is_empty() {
+            return Ok("AGENTS.md：未找到可加载的规则文件。".into());
+        }
+        let mut summary = "已加载 AGENTS.md（按注入顺序）：\n".to_owned();
+        for instruction in instructions {
+            let scope = if instruction.tag == "user_instructions" {
+                "全局"
+            } else {
+                "项目"
+            };
+            summary.push_str(&format!("\n- {scope}：`{}`", instruction.path.display()));
+        }
+        Ok(summary)
+    }
+    fn instructions(&self) -> Result<Vec<Instruction>> {
         let home = self
             .dir
             .ancestors()
             .nth(2)
             .expect("Session directory must be inside home/sessions");
+        let mut instructions = Vec::new();
         let mut loaded = HashSet::new();
         for (tag, path) in [
             ("user_instructions", home.join("AGENTS.md")),
@@ -171,12 +206,9 @@ impl Session {
             }
             let text = fs::read_to_string(&path)
                 .with_context(|| format!("Cannot read instructions {}", path.display()))?;
-            prompt.push_str(&format!(
-                "\n<{tag} path=\"{}\">\n{text}\n</{tag}>\n",
-                path.display()
-            ));
+            instructions.push(Instruction { tag, path, text });
         }
-        Ok(prompt)
+        Ok(instructions)
     }
     pub fn reload(&mut self) -> Result<()> {
         let path = self.dir.join("transcript.json");
@@ -362,4 +394,49 @@ pub fn ensure_workdir(path: &Path) -> Result<()> {
         bail!("Working directory does not exist: {}", path.display());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instruction_summary_lists_only_loaded_files_in_prompt_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let cwd = temp.path().join("project");
+        fs::create_dir(&cwd).unwrap();
+        let session = Session::create(&home, &cwd, &Config::default()).unwrap();
+        assert_eq!(
+            session.instruction_summary().unwrap(),
+            "AGENTS.md：未找到可加载的规则文件。"
+        );
+        fs::write(home.join("AGENTS.md"), "global rules").unwrap();
+        fs::write(cwd.join("AGENTS.md"), "project rules").unwrap();
+        let summary = session.instruction_summary().unwrap();
+        assert_eq!(
+            summary,
+            format!(
+                "已加载 AGENTS.md（按注入顺序）：\n\n- 全局：`{}`\n- 项目：`{}`",
+                home.join("AGENTS.md").display(),
+                session.meta.cwd.join("AGENTS.md").display()
+            )
+        );
+        let prompt = session.prompt().unwrap();
+        assert!(prompt.find("global rules").unwrap() < prompt.find("project rules").unwrap());
+        assert!(session.messages.is_empty());
+        fs::write(cwd.join("AGENTS.md"), [0xff]).unwrap();
+        assert!(session.instruction_summary().is_err());
+    }
+
+    #[test]
+    fn instruction_summary_deduplicates_global_and_project_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let session = Session::create(temp.path(), temp.path(), &Config::default()).unwrap();
+        fs::write(temp.path().join("AGENTS.md"), "shared rules").unwrap();
+        let summary = session.instruction_summary().unwrap();
+        assert_eq!(summary.matches("- 全局：").count(), 1);
+        assert!(!summary.contains("- 项目："));
+        assert_eq!(session.prompt().unwrap().matches("shared rules").count(), 1);
+    }
 }

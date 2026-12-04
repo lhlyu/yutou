@@ -98,6 +98,7 @@ pub(super) fn apply_action(
             }
             let session = Session::open(home, &id, &agent.session.meta.cwd)?;
             session::ensure_workdir(&session.meta.cwd)?;
+            let instructions = session.instruction_summary()?;
             let mut cfg = agent.cfg.clone();
             cfg.api = session.meta.api;
             cfg.model.clone_from(&session.meta.model);
@@ -115,6 +116,7 @@ pub(super) fn apply_action(
                 ACCENT,
                 "已恢复会话，可以继续发送消息。".into(),
             );
+            ui.push(Content::Markdown, ACCENT, instructions);
         }
     }
     Ok(())
@@ -142,6 +144,11 @@ pub(super) fn command(
             agent.cfg.save(home)?;
             agent.session = Session::create(home, &agent.session.meta.cwd, &agent.cfg)?;
             *ui = Ui::new(&[], Usage::default());
+            ui.push(
+                Content::Markdown,
+                ACCENT,
+                agent.session.instruction_summary()?,
+            );
         }
         "/model" if arg.trim().is_empty() => ui.dialog = Some(Dialog::model(&agent.cfg)),
         "/model" => apply_action(
@@ -193,6 +200,30 @@ pub(super) fn command(
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn new_and_resumed_sessions_show_instruction_paths_without_changing_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let cwd = temp.path().join("project");
+        std::fs::create_dir(&cwd).unwrap();
+        let cfg = Config::default();
+        let session = Session::create(&home, &cwd, &cfg).unwrap();
+        std::fs::write(home.join("AGENTS.md"), "global rules").unwrap();
+        std::fs::write(cwd.join("AGENTS.md"), "project rules").unwrap();
+        let id = session.meta.id.clone();
+        let expected = session.instruction_summary().unwrap();
+        let mut agent = Agent { cfg, session };
+        let mut ui = Ui::new(&[], Usage::default());
+        command("/new", &mut agent, &home, &mut ui).unwrap();
+        assert_ne!(agent.session.meta.id, id);
+        assert_eq!(ui.entries.last().unwrap().text, expected);
+        assert!(agent.session.messages.is_empty());
+        apply_action(Action::Resume(id.clone()), &mut agent, &home, &mut ui).unwrap();
+        assert_eq!(agent.session.meta.id, id);
+        assert_eq!(ui.entries.last().unwrap().text, expected);
+        assert!(agent.session.messages.is_empty());
+    }
 
     #[test]
     fn exit_command_quits_without_changing_the_session() {

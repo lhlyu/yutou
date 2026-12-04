@@ -84,6 +84,9 @@ def main():
     binary = Path(__file__).resolve().parents[1] / 'target/debug/yutou'
     with tempfile.TemporaryDirectory(prefix='yutou-tui-') as folder:
         root = Path(folder)
+        (root / 'home').mkdir()
+        (root / 'home/AGENTS.md').write_text('global startup instructions')
+        (root / 'AGENTS.md').write_text('project startup instructions')
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -116,6 +119,10 @@ def main():
 
         try:
             wait(lambda: b'Ready' in output, 'initial draw')
+            sources = [str(root / 'home/AGENTS.md'), str(root.resolve() / 'AGENTS.md')]
+            wait(lambda: all(path in '\n'.join(Screen(110, 28).parse(output)) for path in sources),
+                 'loaded AGENTS.md paths shown before the first message')
+            assert not Handler.requests, 'startup instructions triggered a model request'
             assert b'48;2;15;17;23' in output, 'dark background was not rendered'
             assert b'38;2;240;244;248' in output, 'bright foreground was not rendered'
             assert b'\x1b[?1000h' in output and b'\x1b[?1006h' in output, 'mouse capture was not enabled'
@@ -128,6 +135,9 @@ def main():
             wait(lambda: len(Handler.requests) >= 2, 'tool result sent to model')
             wait(lambda: (root / 'tui.txt').exists(), 'command executed')
             assert Handler.requests[0]['messages'][-1]['content'] == '你好\n第二行'
+            prompt = Handler.requests[0]['messages'][0]['content']
+            assert all(path in prompt for path in sources), 'displayed paths differ from injected instructions'
+            assert 'global startup instructions' in prompt and 'project startup instructions' in prompt
             transcript = next((root / 'home/sessions').glob('*/transcript.json'))
             wait(lambda: json.loads(transcript.read_text())[-1].get('content') == '完成 tui-ok', 'final reply saved')
             time.sleep(.1)
