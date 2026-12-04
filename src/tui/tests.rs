@@ -33,11 +33,11 @@ fn scrolling_is_bounded_and_keeps_header_and_input_fixed() {
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
             .collect::<Vec<_>>()
     };
-    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    draw(&mut terminal, &mut ui, &footer).unwrap();
     let bottom = screen(&terminal);
     assert!(bottom.join("\n").contains("line-099"));
     ui.scroll_up(u16::MAX);
-    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    draw(&mut terminal, &mut ui, &footer).unwrap();
     let top = screen(&terminal);
     assert!(top.join("\n").contains("line-000"));
     assert!(!top.join("\n").contains("line-099"));
@@ -47,11 +47,11 @@ fn scrolling_is_bounded_and_keeps_header_and_input_fixed() {
     ui.scroll_up(100);
     assert_eq!(ui.scroll_back, ui.max_scroll);
     ui.scroll_down(u16::MAX);
-    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    draw(&mut terminal, &mut ui, &footer).unwrap();
     assert!(screen(&terminal).join("\n").contains("line-099"));
     ui.scroll_up(u16::MAX);
     ui.entries.clear();
-    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    draw(&mut terminal, &mut ui, &footer).unwrap();
     assert_eq!(ui.scroll_back, 0);
 }
 
@@ -72,7 +72,7 @@ fn input_shows_up_to_thirteen_lines_and_scrolls_with_the_cursor() {
                     .collect::<Vec<_>>()
                     .join("\n"),
             );
-            draw(&mut terminal, &mut ui, &footer, false).unwrap();
+            draw(&mut terminal, &mut ui, &footer).unwrap();
             let lines: Vec<_> = terminal
                 .backend()
                 .buffer()
@@ -104,7 +104,7 @@ fn task_activity_animates_reports_silence_and_clears_after_completion() {
     let mut ui = Ui::new(&[], Usage::default());
     assert!(ui.activity_line(Instant::now()).is_none());
     ui.start_task();
-    let started = ui.task_started.unwrap();
+    let started = ui.activity.as_ref().unwrap().started;
     let first = ui.activity_line(started).unwrap();
     assert!(first.contains("等待模型响应"));
     assert!(first.contains("0s"));
@@ -129,6 +129,10 @@ fn task_activity_animates_reports_silence_and_clears_after_completion() {
         assert!(!activity.contains("未收到新内容"));
     }
     ui.apply(Event::Status("模型正在思考".into()));
+    ui.status = "已复制选中内容".into();
+    let activity = ui.activity_line(Instant::now()).unwrap();
+    assert!(activity.contains("模型正在思考"));
+    assert!(!activity.contains("已复制选中内容"));
     let footer = Footer::new(
         &crate::config::Config::default(),
         std::path::Path::new("/tmp"),
@@ -137,7 +141,7 @@ fn task_activity_animates_reports_silence_and_clears_after_completion() {
         let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
         ui.editor.text = "draft\n".repeat(20);
         ui.editor.cursor = ui.editor.text.chars().count();
-        draw(&mut terminal, &mut ui, &footer, true).unwrap();
+        draw(&mut terminal, &mut ui, &footer).unwrap();
         let screen: Vec<_> = terminal
             .backend()
             .buffer()
@@ -146,11 +150,39 @@ fn task_activity_animates_reports_silence_and_clears_after_completion() {
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
             .collect();
         assert!(screen.iter().any(|line| line.contains("Esc")));
+        let visible = screen.join("\n").replace(' ', "");
+        assert_eq!(visible.matches("模型正在思考").count(), 1);
+        assert!(screen.iter().any(|line| line.contains("Message")));
         assert!(screen[usize::from(height) - 2].contains("/tmp"));
     }
     ui.finish_task();
     assert!(ui.activity_line(Instant::now()).is_none());
     assert_eq!(ui.status, "Ready");
+}
+
+#[test]
+fn task_retry_clears_partial_output_without_losing_notifications() {
+    use crate::agent::Event;
+
+    let mut ui = Ui::new(&[], Usage::default());
+    ui.start_task();
+    ui.apply(Event::AssistantStart);
+    ui.apply(Event::Text("partial reply".into()));
+    let index = ui.assistant.unwrap();
+    let entries = ui.entries.len();
+    ui.status = "已复制选中内容".into();
+    ui.apply(Event::Status("上游连接异常，1 秒后重试 (1/2)".into()));
+    ui.apply(Event::AssistantStart);
+    assert_eq!(ui.entries.len(), entries);
+    assert!(ui.entries[index].text.is_empty());
+    assert_eq!(ui.status, "已复制选中内容");
+    ui.apply(Event::Text("recovered reply".into()));
+    assert_eq!(ui.entries[index].text, "recovered reply");
+    assert!(
+        ui.activity_line(Instant::now())
+            .unwrap()
+            .contains("正在回复")
+    );
 }
 
 #[test]
@@ -184,7 +216,7 @@ fn markdown_preview_and_two_line_footer_have_no_role_or_shortcut_labels() {
         TEXT,
         "# Hello\n\n**bold** and `code`\n\n- first\n\n```rust\nfn main() {}\n```".into(),
     );
-    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    draw(&mut terminal, &mut ui, &footer).unwrap();
     let lines: Vec<_> = terminal
         .backend()
         .buffer()
@@ -233,7 +265,7 @@ fn tool_cards_collapse_expand_and_restore_as_one_record() {
     ui.apply(Event::ToolEnd(
         "first\nsecond\nthird\nfourth\n[exit 0]".into(),
     ));
-    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    draw(&mut terminal, &mut ui, &footer).unwrap();
     let text = |terminal: &Terminal<TestBackend>| {
         terminal
             .backend()
@@ -249,12 +281,12 @@ fn tool_cards_collapse_expand_and_restore_as_one_record() {
     assert!(!text(&terminal).contains("second"));
     let area = ui.tool_hits[0].area;
     ui.toggle_tool(area.x, area.y + 2);
-    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    draw(&mut terminal, &mut ui, &footer).unwrap();
     assert!(text(&terminal).contains("second"));
     assert!(text(&terminal).contains("▾ 6 lines"));
     let area = ui.tool_hits[0].area;
     ui.toggle_tool(area.x, area.y + 2);
-    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    draw(&mut terminal, &mut ui, &footer).unwrap();
     assert!(!text(&terminal).contains("second"));
     let call = serde_json::from_value(serde_json::json!({"role":"assistant", "content":null,
         "tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"echo test\"}"}}]})).unwrap();
@@ -291,7 +323,7 @@ fn restored_images_and_role_colors_match_live_messages() {
         &crate::config::Config::default(),
         std::path::Path::new("/tmp"),
     );
-    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    draw(&mut terminal, &mut ui, &footer).unwrap();
     for (entry, color) in ui.entries.iter().zip([USER, TEXT, TOOL]) {
         assert_eq!(entry.color, color);
         assert!(
@@ -340,7 +372,7 @@ fn large_pastes_stay_compact_in_the_input_and_expand_for_submission() {
             &crate::config::Config::default(),
             std::path::Path::new("/tmp"),
         );
-        draw(&mut terminal, &mut ui, &footer, false).unwrap();
+        draw(&mut terminal, &mut ui, &footer).unwrap();
         let text = terminal
             .backend()
             .buffer()

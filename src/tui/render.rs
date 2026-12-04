@@ -28,7 +28,6 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
     terminal: &mut Terminal<B>,
     ui: &mut Ui,
     footer: &Footer,
-    busy: bool,
 ) -> Result<()> {
     terminal.draw(|frame| {
         let area = frame.area();
@@ -62,6 +61,11 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
             Layout::vertical([Constraint::Min(0), Constraint::Length(activity_height)])
                 .split(areas[1]);
         let content_area = conversation[0];
+        let title = if activity.is_some() && ui.status == "Ready" {
+            " 芋头".into()
+        } else {
+            format!(" 芋头 · {}", ui.status)
+        };
         if let Some(activity) = activity {
             frame.render_widget(
                 Paragraph::new(format!(
@@ -72,7 +76,6 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                 conversation[1],
             );
         }
-        let title = format!(" 芋头 · {}", ui.status);
         frame.render_widget(
             Paragraph::new(title).style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
             areas[0],
@@ -170,8 +173,6 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         let input_scroll = row.saturating_sub(areas[2].height.saturating_sub(3));
         let input_title = if !ui.editor.images.is_empty() {
             format!(" Message · 图片 × {} ", ui.editor.images.len())
-        } else if busy {
-            ui.status.clone()
         } else {
             " Message ".into()
         };

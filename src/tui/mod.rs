@@ -138,7 +138,7 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
         }
         footer.poll().await;
         if last_draw.is_none_or(|time| time.elapsed() >= Duration::from_millis(16)) {
-            draw(&mut terminal, &mut ui, &footer, worker.is_some())?;
+            draw(&mut terminal, &mut ui, &footer)?;
             last_draw = Some(Instant::now());
         }
         tokio::select! {
@@ -218,11 +218,11 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
                             }
                             KeyCode::Esc if ui.selection.text().is_some() => ui.selection.clear(),
                             KeyCode::Char('c') if ctrl => {
-                                if worker.is_some() { cancel.cancel(); ui.status = "Stopping".into(); }
+                                if worker.is_some() { cancel.cancel(); ui.set_task_status("正在停止".into()); }
                                 else { ui.editor = editor::Editor::default(); }
                             }
                             KeyCode::Char('d') if ctrl => { quitting = true; cancel.cancel(); }
-                            KeyCode::Esc if worker.is_some() => { cancel.cancel(); ui.status = "Stopping".into(); }
+                            KeyCode::Esc if worker.is_some() => { cancel.cancel(); ui.set_task_status("正在停止".into()); }
                             KeyCode::PageUp => ui.scroll_up(12),
                             KeyCode::PageDown => ui.scroll_down(12),
                             KeyCode::Enter if key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) => ui.editor.insert("\n"),

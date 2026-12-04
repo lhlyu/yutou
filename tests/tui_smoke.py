@@ -134,7 +134,10 @@ def main():
             os.write(master, b'progress\r')
             wait(lambda: any('模型正在思考' in line for line in Screen(110, 28).parse(output)),
                  'reasoning activity shown before any reply text')
-            activity = next(line for line in Screen(110, 28).parse(output) if 'Esc' in line)
+            screen = Screen(110, 28).parse(output)
+            assert sum(line.count('模型正在思考') for line in screen) == 1, 'reasoning status was duplicated'
+            assert any('Message' in line for line in screen), 'input title was replaced with task status'
+            activity = next(line for line in screen if 'Esc' in line)
             wait(lambda: any('Esc' in line and line != activity
                              for line in Screen(110, 28).parse(output)), 'waiting indicator animated')
             assert 'private reasoning' not in '\n'.join(Screen(110, 28).parse(output))
@@ -142,6 +145,7 @@ def main():
             Handler.progress_release.set()
             wait(lambda: any('正在生成工具命令' in line for line in Screen(110, 28).parse(output)),
                  'tool generation activity shown before arguments complete')
+            assert sum(line.count('正在生成工具命令') for line in Screen(110, 28).parse(output)) == 1, 'tool generation status was duplicated'
             assert not (root / 'progress.txt').exists(), 'partial tool arguments were executed'
             Handler.progress_release.set()
             wait(lambda: (root / 'progress.txt').exists()

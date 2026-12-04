@@ -33,6 +33,12 @@ pub(super) struct ToolHit {
     pub entry: usize,
     pub offset: isize,
 }
+pub(super) struct Activity {
+    pub started: Instant,
+    updated: Instant,
+    status: String,
+}
+
 pub(super) struct Ui {
     pub entries: Vec<Entry>,
     pub editor: Editor,
@@ -41,8 +47,7 @@ pub(super) struct Ui {
     pub assistant: Option<usize>,
     pub tool: Option<usize>,
     pub status: String,
-    pub task_started: Option<Instant>,
-    pub last_activity: Instant,
+    pub activity: Option<Activity>,
     pub usage: Usage,
     pub dialog: Option<Dialog>,
     pub tool_hits: Vec<ToolHit>,
@@ -59,8 +64,7 @@ impl Ui {
             assistant: None,
             tool: None,
             status: "Ready".into(),
-            task_started: None,
-            last_activity: Instant::now(),
+            activity: None,
             usage,
             dialog: None,
             tool_hits: Vec::new(),
@@ -125,19 +129,30 @@ impl Ui {
     }
     pub fn start_task(&mut self) {
         let now = Instant::now();
-        self.task_started = Some(now);
-        self.last_activity = now;
-        self.status = "等待模型响应".into();
-    }
-    pub fn finish_task(&mut self) {
-        self.task_started = None;
+        self.activity = Some(Activity {
+            started: now,
+            updated: now,
+            status: "等待模型响应".into(),
+        });
         self.status = "Ready".into();
     }
+    pub fn finish_task(&mut self) {
+        self.activity = None;
+        self.status = "Ready".into();
+    }
+    pub fn set_task_status(&mut self, status: String) {
+        if let Some(activity) = &mut self.activity {
+            activity.status = status;
+        } else {
+            self.status = status;
+        }
+    }
     pub fn activity_line(&self, now: Instant) -> Option<String> {
-        let elapsed = now.duration_since(self.task_started?);
+        let activity = self.activity.as_ref()?;
+        let elapsed = now.duration_since(activity.started);
         let frames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
         let spinner = frames[(elapsed.as_millis() / 100 % frames.len() as u128) as usize];
-        let quiet = now.duration_since(self.last_activity).as_secs();
+        let quiet = now.duration_since(activity.updated).as_secs();
         let waiting = if quiet >= 10 {
             format!(" · {quiet}s 未收到新内容")
         } else {
@@ -146,23 +161,29 @@ impl Ui {
         Some(format!(
             "{spinner} {}s · {}{waiting} · Esc 停止",
             elapsed.as_secs(),
-            self.status
+            activity.status
         ))
     }
     pub fn apply(&mut self, event: Event) {
-        self.last_activity = Instant::now();
+        if let Some(activity) = &mut self.activity {
+            activity.updated = Instant::now();
+        }
         match event {
             Event::Status(status) => {
-                self.status = if status == "Thinking" {
+                self.set_task_status(if status == "Thinking" {
                     "等待模型响应".into()
                 } else {
                     status
-                };
+                });
             }
             Event::AssistantStart => {
                 if let Some(index) = self.assistant
                     && index + 1 == self.entries.len()
-                    && self.status.contains("重试")
+                    && self
+                        .activity
+                        .as_ref()
+                        .map_or(self.status.as_str(), |activity| activity.status.as_str())
+                        .contains("重试")
                 {
                     self.entries[index].text.clear();
                     self.entries[index].dirty = true;
@@ -172,7 +193,7 @@ impl Ui {
                 }
             }
             Event::Text(text) => {
-                self.status = "正在回复".into();
+                self.set_task_status("正在回复".into());
                 if let Some(index) = self.assistant {
                     self.entries[index].text.push_str(&text);
                     self.entries[index].dirty = true;
@@ -187,7 +208,7 @@ impl Ui {
             Event::ToolStart(command) => {
                 self.tool = Some(self.entries.len());
                 self.push(Content::Tool, TOOL, format!("$ {command}"));
-                self.status = "正在执行命令".into();
+                self.set_task_status("正在执行命令".into());
             }
             Event::ToolEnd(text) => {
                 if let Some(index) = self.tool {
