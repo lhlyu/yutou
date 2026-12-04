@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::{Block, Borders, Padding, Paragraph},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -177,11 +177,12 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
             input_title.to_owned()
         };
         let input_title = format!(
-            " {} ",
-            shorten(&input_title, areas[2].width.saturating_sub(4) as usize)
+            "─── {} ",
+            shorten(&input_title, areas[2].width.saturating_sub(6) as usize)
         );
         let block = Block::default()
-            .borders(Borders::ALL)
+            .borders(Borders::TOP | Borders::BOTTOM)
+            .padding(Padding::horizontal(1))
             .border_style(Style::default().fg(ACCENT))
             .title(input_title);
         let block = if ui.editor.has_pastes() {

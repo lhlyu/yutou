@@ -125,6 +125,7 @@ def main():
             assert not Handler.requests, 'startup instructions triggered a model request'
             assert b'48;2;15;17;23' in output, 'dark background was not rendered'
             assert b'38;2;240;244;248' in output, 'bright foreground was not rendered'
+            assert b'38;2;0;255;255' in output, 'cyan theme was not rendered'
             assert b'\x1b[?1000h' in output and b'\x1b[?1006h' in output, 'mouse capture was not enabled'
             assert b'\x1b[>1u' in output, 'enhanced keyboard reporting was not enabled'
             os.write(master, '你好a'.encode() + b'\x7f\x1b[13;2u' + '第二行'.encode())
@@ -146,7 +147,7 @@ def main():
                  'reasoning activity shown before any reply text')
             screen = Screen(110, 28).parse(output)
             assert sum(line.count('模型正在思考') for line in screen) == 1, 'reasoning status was duplicated'
-            assert any(line.startswith('┌') and '模型正在思考' in line and 'Esc' in line
+            assert any(line.startswith('─── ') and '模型正在思考' in line and 'Esc' in line
                        for line in screen), 'activity was not shown in the input title'
             activity = next(line for line in screen if 'Esc' in line)
             wait(lambda: any('Esc' in line and line != activity

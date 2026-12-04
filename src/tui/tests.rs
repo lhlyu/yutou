@@ -152,7 +152,11 @@ fn task_activity_animates_reports_silence_and_clears_after_completion() {
         let input_height = 15usize.min(usize::from(height) - 5);
         let title_row = usize::from(height) - 2 - input_height;
         let title = screen[title_row].replace([' ', '─'], "");
-        assert!(title.starts_with('┌') && title.ends_with('┐'));
+        assert!(screen[title_row].starts_with("─── "));
+        assert!(screen[title_row].ends_with('─'));
+        for line in &screen[title_row + 1..usize::from(height) - 3] {
+            assert!(line.starts_with(' ') && line.ends_with(' '));
+        }
         assert!(title.contains("模型正在思考"));
         assert!(title.contains("Esc停止"));
         let visible = screen.join("\n").replace([' ', '─'], "");
@@ -190,7 +194,6 @@ fn activity_in_input_title_keeps_the_full_conversation_height() {
         .map(|cell| cell.symbol())
         .collect();
     let title = title.replace([' ', '─'], "");
-    assert!(title.starts_with('┌') && title.ends_with('┐'));
     assert!(title.contains("正在生成工具命令"), "{title}");
     assert!(title.contains("图片×1"));
     ui.finish_task();
