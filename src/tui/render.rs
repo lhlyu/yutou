@@ -108,11 +108,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                 entry.dirty = false;
             }
         }
-        let total: usize = ui
-            .entries
-            .iter()
-            .map(|entry| entry.rendered.len() + 1)
-            .sum();
+        let total: usize = ui.entries.iter().map(|entry| entry.height()).sum();
         let end = total
             .saturating_sub(content_area.height as usize)
             .min(u16::MAX as usize) as u16;
@@ -123,7 +119,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                 .entries
                 .iter()
                 .take(index)
-                .map(|entry| entry.rendered.len() + 1)
+                .map(|entry| entry.height())
                 .sum();
             let start = (top as isize - offset).clamp(0, end as isize) as u16;
             ui.scroll_back = end - start;
@@ -147,12 +143,18 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                     });
                 }
             }
-            top += entry.rendered.len() + 1;
+            top += entry.height();
         }
         let lines: Vec<_> = ui
             .entries
             .iter()
-            .flat_map(|entry| entry.rendered.iter().chain(std::iter::once(&EMPTY_LINE)))
+            .flat_map(|entry| {
+                entry
+                    .rendered
+                    .iter()
+                    .chain(std::iter::once(&EMPTY_LINE))
+                    .take(entry.height())
+            })
             .skip(end.saturating_sub(ui.scroll_back) as usize)
             .take(content_area.height as usize)
             .cloned()

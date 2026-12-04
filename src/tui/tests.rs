@@ -295,6 +295,75 @@ fn markdown_preview_and_two_line_footer_have_no_role_or_shortcut_labels() {
 }
 
 #[test]
+fn empty_assistant_replies_do_not_add_gaps_between_tools() {
+    use crate::agent::Event;
+    use ratatui::backend::TestBackend;
+
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    for count in [3usize, 30] {
+        for reply in ["", " \n\n"] {
+            let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
+            let mut ui = Ui::new(&[], Usage::default());
+            ui.entries.clear();
+            for index in 0..count {
+                ui.apply(Event::AssistantStart);
+                ui.apply(Event::Text(reply.into()));
+                ui.apply(Event::AssistantEnd(reply.into()));
+                ui.apply(Event::ToolStart(format!("tool-{index}")));
+                ui.apply(Event::ToolEnd("output".into()));
+            }
+            ui.apply(Event::AssistantStart);
+            draw(&mut terminal, &mut ui, &footer).unwrap();
+            assert_eq!(ui.max_scroll as usize, (count * 2).saturating_sub(12));
+            assert_eq!(ui.tool_hits.len(), count.min(6));
+            let positions: Vec<_> = ui.tool_hits.iter().map(|hit| hit.area.y).collect();
+            assert_eq!(
+                positions,
+                (0..count.min(6))
+                    .map(|index| 1 + index as u16 * 2)
+                    .collect::<Vec<_>>()
+            );
+            for &row in &positions {
+                let blank: String = terminal.backend().buffer().content
+                    [(usize::from(row) + 1) * 80..(usize::from(row) + 2) * 80]
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect();
+                assert!(blank.trim().is_empty());
+            }
+            let area = ui.tool_hits[1].area;
+            let entry = ui.tool_hits[1].entry;
+            ui.toggle_tool(area.x, area.y);
+            draw(&mut terminal, &mut ui, &footer).unwrap();
+            assert!(ui.entries[entry].expanded);
+            let area = ui
+                .tool_hits
+                .iter()
+                .find(|hit| hit.entry == entry)
+                .unwrap()
+                .area;
+            ui.toggle_tool(area.x, area.y);
+            draw(&mut terminal, &mut ui, &footer).unwrap();
+            assert!(!ui.entries[entry].expanded);
+            assert_eq!(
+                ui.tool_hits
+                    .iter()
+                    .map(|hit| hit.area.y)
+                    .collect::<Vec<_>>(),
+                positions
+            );
+            ui.scroll_up(u16::MAX);
+            draw(&mut terminal, &mut ui, &footer).unwrap();
+            assert_eq!(ui.tool_hits[0].entry, 1);
+            assert_eq!(ui.tool_hits[0].area.y, 1);
+        }
+    }
+}
+
+#[test]
 fn tool_cards_collapse_expand_and_restore_as_one_record() {
     use crate::agent::Event;
     use ratatui::backend::TestBackend;

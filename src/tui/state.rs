@@ -28,6 +28,12 @@ pub(super) struct Entry {
     pub expanded: bool,
 }
 
+impl Entry {
+    pub fn height(&self) -> usize {
+        self.rendered.len() + usize::from(!self.rendered.is_empty())
+    }
+}
+
 pub(super) struct ToolHit {
     pub area: Rect,
     pub entry: usize,
