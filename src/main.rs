@@ -70,19 +70,28 @@ async fn run() -> Result<()> {
     ensure!(!prompt.trim().is_empty(), "Task is empty");
     let (tx, mut rx) = mpsc::unbounded_channel();
     let printer = tokio::spawn(async move {
+        let mut last_status = String::new();
         while let Some(event) = rx.recv().await {
             match event {
                 Event::Text(text) => {
                     print!("{}", tui::clean(&text));
                     let _ = io::stdout().flush();
                 }
-                Event::AssistantEnd(_) => println!(),
+                Event::AssistantEnd(_) => {
+                    last_status.clear();
+                    println!();
+                }
                 Event::ToolStart(command) => eprintln!("$ {}", tui::clean(&command)),
                 Event::ToolEnd(output) => {
                     let preview: String = tui::clean(&output).chars().take(1500).collect();
                     eprintln!("{preview}");
                 }
-                Event::Status(text) if text != "Thinking" && text != "Ready" => eprintln!("{text}"),
+                Event::Status(text)
+                    if text != "Thinking" && text != "Ready" && text != last_status =>
+                {
+                    eprintln!("{text}");
+                    last_status = text;
+                }
                 _ => {}
             }
         }

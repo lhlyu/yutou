@@ -95,16 +95,21 @@ impl Collector {
             return Err(error.into());
         }
         let mut delta = String::new();
+        let mut status = None;
         match self.api {
             Api::Chat => {
                 if let Some(choice) = v["choices"].get(0) {
                     delta = choice["delta"]["content"].as_str().unwrap_or("").into();
-                    self.reasoning
-                        .push_str(choice["delta"]["reasoning_content"].as_str().unwrap_or(""));
+                    let reasoning = choice["delta"]["reasoning_content"].as_str().unwrap_or("");
+                    self.reasoning.push_str(reasoning);
+                    if !reasoning.is_empty() {
+                        status = Some("模型正在思考");
+                    }
                     for call in choice["delta"]["tool_calls"]
                         .as_array()
                         .unwrap_or(&Vec::new())
                     {
+                        status = Some("正在生成工具命令");
                         let index = call["index"].as_u64().unwrap_or(0);
                         let slot = self.calls.entry(index).or_insert(ToolCall {
                             id: String::new(),
@@ -134,6 +139,17 @@ impl Collector {
                 Some("response.output_text.delta" | "response.refusal.delta") => {
                     delta = v["delta"].as_str().unwrap_or("").into();
                 }
+                Some("response.reasoning_summary_text.delta" | "response.reasoning_text.delta") => {
+                    status = Some("模型正在思考");
+                }
+                Some("response.output_item.added") => match v["item"]["type"].as_str() {
+                    Some("reasoning") => status = Some("模型正在思考"),
+                    Some("function_call") => status = Some("正在生成工具命令"),
+                    _ => {}
+                },
+                Some("response.function_call_arguments.delta") => {
+                    status = Some("正在生成工具命令");
+                }
                 Some("response.completed" | "response.incomplete") => {
                     self.done = true;
                     self.response = Some(v["response"].clone());
@@ -142,7 +158,16 @@ impl Collector {
             },
             Api::Anthropic => match v["type"].as_str() {
                 Some("message_start") => self.usage = v["message"]["usage"].clone(),
+                Some("content_block_start")
+                    if matches!(
+                        v["content_block"]["type"].as_str(),
+                        Some("thinking" | "redacted_thinking")
+                    ) =>
+                {
+                    status = Some("模型正在思考");
+                }
                 Some("content_block_start") if v["content_block"]["type"] == "tool_use" => {
+                    status = Some("正在生成工具命令");
                     self.calls.insert(
                         v["index"].as_u64().unwrap_or(0),
                         ToolCall {
@@ -156,8 +181,12 @@ impl Collector {
                     );
                 }
                 Some("content_block_delta") => {
+                    if v["delta"]["type"] == "thinking_delta" {
+                        status = Some("模型正在思考");
+                    }
                     delta = v["delta"]["text"].as_str().unwrap_or("").into();
                     if let Some(call) = self.calls.get_mut(&v["index"].as_u64().unwrap_or(0)) {
+                        status = Some("正在生成工具命令");
                         call.function
                             .arguments
                             .push_str(v["delta"]["partial_json"].as_str().unwrap_or(""));
@@ -175,6 +204,9 @@ impl Collector {
                 Some("message_stop") => self.done = true,
                 _ => {}
             },
+        }
+        if let Some(status) = status {
+            let _ = events.send(Event::Status(status.into()));
         }
         if !delta.is_empty() {
             self.text.push_str(&delta);
@@ -211,5 +243,58 @@ impl Collector {
             usage: usage(self.api, &self.usage),
             truncated: self.truncated,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_protocols_report_reasoning_and_tool_generation_before_completion() {
+        for (api, frames) in [
+            (
+                Api::Chat,
+                vec![
+                    json!({"choices":[{"delta":{"reasoning_content":"private reasoning"}}]}),
+                    json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"bash","arguments":"{\"command\":"}}]}}]}),
+                    json!({"choices":[{"delta":{"content":"preview"}}]}),
+                ],
+            ),
+            (
+                Api::Responses,
+                vec![
+                    json!({"type":"response.reasoning_summary_text.delta","delta":"reasoning summary"}),
+                    json!({"type":"response.function_call_arguments.delta","delta":"{\"command\":"}),
+                    json!({"type":"response.output_text.delta","delta":"preview"}),
+                ],
+            ),
+            (
+                Api::Anthropic,
+                vec![
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"private reasoning"}}),
+                    json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_1","name":"bash"}}),
+                    json!({"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"preview"}}),
+                ],
+            ),
+        ] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut collector = Collector::new(api);
+            for frame in frames {
+                collector.feed(&frame.to_string(), &tx).unwrap();
+            }
+            assert!(
+                matches!(rx.try_recv().unwrap(), Event::Status(stage) if stage == "模型正在思考")
+            );
+            assert!(
+                matches!(rx.try_recv().unwrap(), Event::Status(stage) if stage == "正在生成工具命令")
+            );
+            assert!(matches!(rx.try_recv().unwrap(), Event::Text(text) if text == "preview"));
+            assert!(rx.try_recv().is_err());
+            assert!(
+                collector.finish().is_err(),
+                "partial tool arguments must not execute"
+            );
+        }
     }
 }

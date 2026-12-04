@@ -19,6 +19,7 @@ from terminal_screen import Screen
 
 class Handler(BaseHTTPRequestHandler):
     requests = []
+    progress_release = threading.Event()
 
     def log_message(self, *args):
         pass
@@ -36,6 +37,26 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.requests.append(body)
         last = body['messages'][-1]
+        if last['role'] == 'user' and last['content'] == 'progress':
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            frames = [
+                {'choices': [{'delta': {'reasoning_content': 'private reasoning'}}]},
+                {'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'progress_call',
+                    'function': {'name': 'bash', 'arguments': '{"command":"printf tui-progress'}}]}}]},
+            ]
+            for frame in frames:
+                self.progress_release.clear()
+                self.wfile.write(('data: ' + json.dumps(frame) + '\n\n').encode())
+                self.wfile.flush()
+                if not self.progress_release.wait(timeout=10):
+                    return
+            final = {'choices': [{'delta': {'tool_calls': [{'index': 0,
+                'function': {'arguments': ' > progress.txt"}'}}]}, 'finish_reason': 'tool_calls'}]}
+            self.wfile.write(('data: ' + json.dumps(final) + '\n\ndata: [DONE]\n\n').encode())
+            self.wfile.flush()
+            return
         if last['role'] == 'tool':
             message = {'role': 'assistant', 'content': '完成 tui-ok'}
         else:
@@ -110,6 +131,25 @@ def main():
             transcript = next((root / 'home/sessions').glob('*/transcript.json'))
             wait(lambda: json.loads(transcript.read_text())[-1].get('content') == '完成 tui-ok', 'final reply saved')
             time.sleep(.1)
+            os.write(master, b'progress\r')
+            wait(lambda: any('模型正在思考' in line for line in Screen(110, 28).parse(output)),
+                 'reasoning activity shown before any reply text')
+            activity = next(line for line in Screen(110, 28).parse(output) if 'Esc' in line)
+            wait(lambda: any('Esc' in line and line != activity
+                             for line in Screen(110, 28).parse(output)), 'waiting indicator animated')
+            assert 'private reasoning' not in '\n'.join(Screen(110, 28).parse(output))
+            assert not (root / 'progress.txt').exists()
+            Handler.progress_release.set()
+            wait(lambda: any('正在生成工具命令' in line for line in Screen(110, 28).parse(output)),
+                 'tool generation activity shown before arguments complete')
+            assert not (root / 'progress.txt').exists(), 'partial tool arguments were executed'
+            Handler.progress_release.set()
+            wait(lambda: (root / 'progress.txt').exists()
+                 and json.loads(transcript.read_text())[-1].get('content') == '完成 tui-ok',
+                 'complete streamed command executed')
+            wait(lambda: all('Esc 停止' not in line for line in Screen(110, 28).parse(output)),
+                 'activity cleared after completion')
+            time.sleep(.1)
             os.write(master, b'scroll\r')
             wait(lambda: any('scroll-line-080' in (m.get('content') or '')
                              for m in json.loads(transcript.read_text()))
@@ -150,8 +190,9 @@ def main():
             assert b'\x1b[?1049l' in output, 'alternate screen was not restored'
             assert b'\x1b[?1000l' in output and b'\x1b[?1006l' in output, 'mouse capture was not restored'
             assert b'\x1b[<1u' in output, 'enhanced keyboard reporting was not restored'
-            print('TUI PTY: Shift-Enter, Unicode, tool execution, mouse scrolling, Ctrl-C, resize and terminal restoration passed')
+            print('TUI PTY: live activity, Shift-Enter, Unicode, tool execution, mouse scrolling, Ctrl-C, resize and terminal restoration passed')
         finally:
+            Handler.progress_release.set()
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait(timeout=5)

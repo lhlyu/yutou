@@ -127,7 +127,7 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
             if let Err(err) = result {
                 ui.push(Content::Markdown, ERROR, format!("{err:#}"));
             }
-            ui.status = "Ready".into();
+            ui.finish_task();
             idle = Some(agent);
         }
         if quitting && worker.is_none() {
@@ -248,6 +248,7 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
                                     let images = std::mem::take(&mut ui.editor.images);
                                     let message = Message::user(task, images);
                                     ui.push(Content::Markdown, USER, message.display_text());
+                                    ui.start_task();
                                     cancel = CancellationToken::new();
                                     let tx = tx.clone(); let token = cancel.clone();
                                     worker = Some(tokio::spawn(async move {

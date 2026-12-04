@@ -96,6 +96,64 @@ fn input_shows_up_to_thirteen_lines_and_scrolls_with_the_cursor() {
 }
 
 #[test]
+fn task_activity_animates_reports_silence_and_clears_after_completion() {
+    use crate::agent::Event;
+    use ratatui::backend::TestBackend;
+    use std::time::Duration;
+
+    let mut ui = Ui::new(&[], Usage::default());
+    assert!(ui.activity_line(Instant::now()).is_none());
+    ui.start_task();
+    let started = ui.task_started.unwrap();
+    let first = ui.activity_line(started).unwrap();
+    assert!(first.contains("等待模型响应"));
+    assert!(first.contains("0s"));
+    assert_ne!(
+        first,
+        ui.activity_line(started + Duration::from_millis(100))
+            .unwrap()
+    );
+    let waiting = ui.activity_line(started + Duration::from_secs(60)).unwrap();
+    assert!(waiting.contains("60s 未收到新内容"));
+    assert!(waiting.contains("Esc 停止"));
+
+    for (event, stage) in [
+        (Event::Status("模型正在思考".into()), "模型正在思考"),
+        (Event::Status("正在生成工具命令".into()), "正在生成工具命令"),
+        (Event::ToolStart("sleep 30".into()), "正在执行命令"),
+        (Event::Text("结果".into()), "正在回复"),
+    ] {
+        ui.apply(event);
+        let activity = ui.activity_line(Instant::now()).unwrap();
+        assert!(activity.contains(stage));
+        assert!(!activity.contains("未收到新内容"));
+    }
+    ui.apply(Event::Status("模型正在思考".into()));
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    for height in [9, 18, 30] {
+        let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
+        ui.editor.text = "draft\n".repeat(20);
+        ui.editor.cursor = ui.editor.text.chars().count();
+        draw(&mut terminal, &mut ui, &footer, true).unwrap();
+        let screen: Vec<_> = terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(80)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect();
+        assert!(screen.iter().any(|line| line.contains("Esc")));
+        assert!(screen[usize::from(height) - 2].contains("/tmp"));
+    }
+    ui.finish_task();
+    assert!(ui.activity_line(Instant::now()).is_none());
+    assert_eq!(ui.status, "Ready");
+}
+
+#[test]
 fn markdown_preview_and_two_line_footer_have_no_role_or_shortcut_labels() {
     use ratatui::backend::TestBackend;
     let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();

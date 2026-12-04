@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Instant};
 
 use ratatui::{
     layout::{Position, Rect},
@@ -41,6 +41,8 @@ pub(super) struct Ui {
     pub assistant: Option<usize>,
     pub tool: Option<usize>,
     pub status: String,
+    pub task_started: Option<Instant>,
+    pub last_activity: Instant,
     pub usage: Usage,
     pub dialog: Option<Dialog>,
     pub tool_hits: Vec<ToolHit>,
@@ -57,6 +59,8 @@ impl Ui {
             assistant: None,
             tool: None,
             status: "Ready".into(),
+            task_started: None,
+            last_activity: Instant::now(),
             usage,
             dialog: None,
             tool_hits: Vec::new(),
@@ -119,9 +123,42 @@ impl Ui {
             expanded: false,
         });
     }
+    pub fn start_task(&mut self) {
+        let now = Instant::now();
+        self.task_started = Some(now);
+        self.last_activity = now;
+        self.status = "等待模型响应".into();
+    }
+    pub fn finish_task(&mut self) {
+        self.task_started = None;
+        self.status = "Ready".into();
+    }
+    pub fn activity_line(&self, now: Instant) -> Option<String> {
+        let elapsed = now.duration_since(self.task_started?);
+        let frames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+        let spinner = frames[(elapsed.as_millis() / 100 % frames.len() as u128) as usize];
+        let quiet = now.duration_since(self.last_activity).as_secs();
+        let waiting = if quiet >= 10 {
+            format!(" · {quiet}s 未收到新内容")
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "{spinner} {}s · {}{waiting} · Esc 停止",
+            elapsed.as_secs(),
+            self.status
+        ))
+    }
     pub fn apply(&mut self, event: Event) {
+        self.last_activity = Instant::now();
         match event {
-            Event::Status(status) => self.status = status,
+            Event::Status(status) => {
+                self.status = if status == "Thinking" {
+                    "等待模型响应".into()
+                } else {
+                    status
+                };
+            }
             Event::AssistantStart => {
                 if let Some(index) = self.assistant
                     && index + 1 == self.entries.len()
@@ -135,6 +172,7 @@ impl Ui {
                 }
             }
             Event::Text(text) => {
+                self.status = "正在回复".into();
                 if let Some(index) = self.assistant {
                     self.entries[index].text.push_str(&text);
                     self.entries[index].dirty = true;
@@ -149,7 +187,7 @@ impl Ui {
             Event::ToolStart(command) => {
                 self.tool = Some(self.entries.len());
                 self.push(Content::Tool, TOOL, format!("$ {command}"));
-                self.status = "Running bash".into();
+                self.status = "正在执行命令".into();
             }
             Event::ToolEnd(text) => {
                 if let Some(index) = self.tool {

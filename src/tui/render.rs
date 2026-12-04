@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use anyhow::Result;
 use ratatui::{
     Terminal,
@@ -42,11 +44,13 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         }
         let width = area.width.saturating_sub(4).max(1) as usize;
         let input_lines = ui.editor.wrapped(width, false);
+        let activity = ui.activity_line(Instant::now());
+        let activity_height = u16::from(activity.is_some());
         let input_height = input_lines
             .len()
             .saturating_add(2)
             .clamp(3, 15)
-            .min(usize::from(area.height) - 5) as u16;
+            .min(usize::from(area.height - activity_height) - 5) as u16;
         let areas = Layout::vertical([
             Constraint::Length(1),
             Constraint::Min(2),
@@ -54,6 +58,20 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
             Constraint::Length(2),
         ])
         .split(area);
+        let conversation =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(activity_height)])
+                .split(areas[1]);
+        let content_area = conversation[0];
+        if let Some(activity) = activity {
+            frame.render_widget(
+                Paragraph::new(format!(
+                    " {}",
+                    shorten(&activity, area.width.saturating_sub(2) as usize)
+                ))
+                .style(Style::default().fg(ACCENT)),
+                conversation[1],
+            );
+        }
         let title = format!(" 芋头 · {}", ui.status);
         frame.render_widget(
             Paragraph::new(title).style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
@@ -96,7 +114,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
             .map(|entry| entry.rendered.len() + 1)
             .sum();
         let end = total
-            .saturating_sub(areas[1].height as usize)
+            .saturating_sub(content_area.height as usize)
             .min(u16::MAX as usize) as u16;
         ui.max_scroll = end;
         ui.scroll_back = ui.scroll_back.min(end);
@@ -115,12 +133,12 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         for (index, entry) in ui.entries.iter().enumerate() {
             if matches!(entry.content, Content::Tool) {
                 let first = top.max(start);
-                let last = (top + 3).min(start + areas[1].height as usize);
+                let last = (top + 3).min(start + content_area.height as usize);
                 if first < last {
                     ui.tool_hits.push(ToolHit {
                         area: Rect::new(
-                            areas[1].x + 1,
-                            areas[1].y + (first - start) as u16,
+                            content_area.x + 1,
+                            content_area.y + (first - start) as u16,
                             content_width as u16,
                             (last - first) as u16,
                         ),
@@ -136,15 +154,15 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
             .iter()
             .flat_map(|entry| entry.rendered.iter().chain(std::iter::once(&EMPTY_LINE)))
             .skip(end.saturating_sub(ui.scroll_back) as usize)
-            .take(areas[1].height as usize)
+            .take(content_area.height as usize)
             .cloned()
             .map(|mut line| {
                 line.spans.insert(0, ratatui::text::Span::raw(" "));
                 line
             })
             .collect();
-        let lines = ui.selection.viewport(areas[1], lines);
-        frame.render_widget(Paragraph::new(lines), areas[1]);
+        let lines = ui.selection.viewport(content_area, lines);
+        frame.render_widget(Paragraph::new(lines), content_area);
         ui.selection.highlight(frame.buffer_mut());
         let before_lines = ui.editor.wrapped(width, true);
         let row = before_lines.len().saturating_sub(1).min(u16::MAX as usize) as u16;
