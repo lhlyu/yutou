@@ -42,7 +42,11 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         }
         let width = area.width.saturating_sub(4).max(1) as usize;
         let input_lines = ui.editor.wrapped(width, false);
-        let input_height = input_lines.len().saturating_add(2).clamp(3, 7) as u16;
+        let input_height = input_lines
+            .len()
+            .saturating_add(2)
+            .clamp(3, 15)
+            .min(usize::from(area.height) - 5) as u16;
         let areas = Layout::vertical([
             Constraint::Length(1),
             Constraint::Min(2),

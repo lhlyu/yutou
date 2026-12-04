@@ -19,8 +19,8 @@ use anyhow::{Context, Result, bail};
 use crossterm::{
     event::{
         DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event as Input, EventStream, KeyCode, KeyEventKind, KeyModifiers, MouseButton,
-        MouseEventKind,
+        Event as Input, EventStream, KeyCode, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
+        MouseButton, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
@@ -53,6 +53,7 @@ fn restore() {
     let _ = execute!(
         io::stdout(),
         DisableMouseCapture,
+        PopKeyboardEnhancementFlags,
         LeaveAlternateScreen,
         DisableBracketedPaste,
         crossterm::cursor::Show
@@ -76,7 +77,8 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
         io::stdout(),
         EnterAlternateScreen,
         EnableMouseCapture,
-        EnableBracketedPaste
+        EnableBracketedPaste,
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
     )?;
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

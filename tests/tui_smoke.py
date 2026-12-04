@@ -98,10 +98,15 @@ def main():
             assert b'48;2;15;17;23' in output, 'dark background was not rendered'
             assert b'38;2;240;244;248' in output, 'bright foreground was not rendered'
             assert b'\x1b[?1000h' in output and b'\x1b[?1006h' in output, 'mouse capture was not enabled'
-            os.write(master, '你好a'.encode() + b'\x7f\r')
+            assert b'\x1b[>1u' in output, 'enhanced keyboard reporting was not enabled'
+            os.write(master, '你好a'.encode() + b'\x7f\x1b[13;2u' + '第二行'.encode())
+            wait(lambda: any('你好' in line for line in Screen(110, 28).parse(output))
+                 and any('第二行' in line for line in Screen(110, 28).parse(output)), 'Shift-Enter inserted a newline')
+            assert not Handler.requests, 'Shift-Enter submitted the message'
+            os.write(master, b'\r')
             wait(lambda: len(Handler.requests) >= 2, 'tool result sent to model')
             wait(lambda: (root / 'tui.txt').exists(), 'command executed')
-            assert Handler.requests[0]['messages'][-1]['content'] == '你好'
+            assert Handler.requests[0]['messages'][-1]['content'] == '你好\n第二行'
             transcript = next((root / 'home/sessions').glob('*/transcript.json'))
             wait(lambda: json.loads(transcript.read_text())[-1].get('content') == '完成 tui-ok', 'final reply saved')
             time.sleep(.1)
@@ -144,7 +149,8 @@ def main():
             assert termios.tcgetattr(slave) == original, 'terminal mode was not restored'
             assert b'\x1b[?1049l' in output, 'alternate screen was not restored'
             assert b'\x1b[?1000l' in output and b'\x1b[?1006l' in output, 'mouse capture was not restored'
-            print('TUI PTY: Unicode, tool execution, mouse scrolling, Ctrl-C, resize and terminal restoration passed')
+            assert b'\x1b[<1u' in output, 'enhanced keyboard reporting was not restored'
+            print('TUI PTY: Shift-Enter, Unicode, tool execution, mouse scrolling, Ctrl-C, resize and terminal restoration passed')
         finally:
             if proc.poll() is None:
                 proc.terminate()

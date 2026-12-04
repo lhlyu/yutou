@@ -56,6 +56,46 @@ fn scrolling_is_bounded_and_keeps_header_and_input_fixed() {
 }
 
 #[test]
+fn input_shows_up_to_thirteen_lines_and_scrolls_with_the_cursor() {
+    use ratatui::backend::TestBackend;
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    for height in [9, 18, 30] {
+        for count in [1, 13, 14, 30] {
+            let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
+            let mut ui = Ui::new(&[], Usage::default());
+            ui.editor.insert(
+                &(0..count)
+                    .map(|index| format!("draft-line-{index:02}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            draw(&mut terminal, &mut ui, &footer, false).unwrap();
+            let lines: Vec<_> = terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(80)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect();
+            let visible = count.min(13).min(usize::from(height) - 7);
+            let input: Vec<_> = lines
+                .iter()
+                .filter(|line| line.contains("draft-line-"))
+                .collect();
+            assert_eq!(input.len(), visible, "height {height}, count {count}");
+            for (line, index) in input.iter().zip(count - visible..count) {
+                assert!(line.contains(&format!("draft-line-{index:02}")));
+            }
+            assert!(lines[0].contains("Ready"));
+            assert!(lines[usize::from(height) - 2].contains("/tmp"));
+        }
+    }
+}
+
+#[test]
 fn markdown_preview_and_two_line_footer_have_no_role_or_shortcut_labels() {
     use ratatui::backend::TestBackend;
     let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
