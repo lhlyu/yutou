@@ -1,0 +1,184 @@
+use anyhow::Result;
+use ratatui::{
+    Terminal,
+    layout::{Constraint, Layout, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Paragraph},
+};
+use unicode_width::UnicodeWidthStr;
+
+use super::{
+    ACCENT, BACKGROUND, TEXT,
+    editor::clean,
+    editor::wrap,
+    footer::{Footer, shorten},
+    markdown,
+    state::{Content, ToolHit, Ui},
+};
+
+static EMPTY_LINE: Line<'static> = Line {
+    spans: Vec::new(),
+    style: Style::new(),
+    alignment: None,
+};
+
+pub(super) fn draw<B: ratatui::backend::Backend>(
+    terminal: &mut Terminal<B>,
+    ui: &mut Ui,
+    footer: &Footer,
+    busy: bool,
+) -> Result<()> {
+    terminal.draw(|frame| {
+        let area = frame.area();
+        frame.render_widget(
+            Block::default().style(Style::default().bg(BACKGROUND).fg(TEXT)),
+            area,
+        );
+        ui.tool_hits.clear();
+        if area.width < 24 || area.height < 9 {
+            ui.selection.clear();
+            frame.render_widget(Paragraph::new("yutou · enlarge terminal"), area);
+            return;
+        }
+        let width = area.width.saturating_sub(4).max(1) as usize;
+        let input_lines = wrap(&ui.editor.text, width);
+        let input_height = (input_lines.len() as u16 + 2).clamp(3, 7);
+        let areas = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(2),
+            Constraint::Length(input_height),
+            Constraint::Length(2),
+        ])
+        .split(area);
+        let title = format!(" 芋头 · {}", ui.status);
+        frame.render_widget(
+            Paragraph::new(title).style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            areas[0],
+        );
+        let content_width = area.width.saturating_sub(2).max(1) as usize;
+        for entry in &mut ui.entries {
+            if entry.dirty || entry.render_width != content_width {
+                entry.rendered = match entry.content {
+                    Content::Markdown => markdown::render(&entry.text, content_width, entry.color),
+                    Content::Tool => {
+                        let text = clean(&entry.text);
+                        let mut lines = markdown::plain(&text, content_width, entry.color);
+                        let rest = lines.split_off(lines.len().min(2));
+                        while lines.len() < 2 {
+                            lines.push(Line::default());
+                        }
+                        lines.push(Line::from(Span::styled(
+                            format!(
+                                "{} {} lines · {}",
+                                if entry.expanded { "▾" } else { "▸" },
+                                text.lines().count().max(1),
+                                if entry.expanded { "折叠" } else { "展开" }
+                            ),
+                            Style::default().fg(ACCENT),
+                        )));
+                        if entry.expanded {
+                            lines.extend(rest);
+                        }
+                        lines
+                    }
+                };
+                entry.render_width = content_width;
+                entry.dirty = false;
+            }
+        }
+        let total: usize = ui
+            .entries
+            .iter()
+            .map(|entry| entry.rendered.len() + 1)
+            .sum();
+        let end = total
+            .saturating_sub(areas[1].height as usize)
+            .min(u16::MAX as usize) as u16;
+        ui.max_scroll = end;
+        ui.scroll_back = ui.scroll_back.min(end);
+        if let Some((index, offset)) = ui.scroll_anchor.take() {
+            let top: usize = ui
+                .entries
+                .iter()
+                .take(index)
+                .map(|entry| entry.rendered.len() + 1)
+                .sum();
+            let start = (top as isize - offset).clamp(0, end as isize) as u16;
+            ui.scroll_back = end - start;
+        }
+        let start = end.saturating_sub(ui.scroll_back) as usize;
+        let mut top = 0;
+        for (index, entry) in ui.entries.iter().enumerate() {
+            if matches!(entry.content, Content::Tool) {
+                let first = top.max(start);
+                let last = (top + 3).min(start + areas[1].height as usize);
+                if first < last {
+                    ui.tool_hits.push(ToolHit {
+                        area: Rect::new(
+                            areas[1].x + 1,
+                            areas[1].y + (first - start) as u16,
+                            content_width as u16,
+                            (last - first) as u16,
+                        ),
+                        entry: index,
+                        offset: top as isize - start as isize,
+                    });
+                }
+            }
+            top += entry.rendered.len() + 1;
+        }
+        let lines: Vec<_> = ui
+            .entries
+            .iter()
+            .flat_map(|entry| entry.rendered.iter().chain(std::iter::once(&EMPTY_LINE)))
+            .skip(end.saturating_sub(ui.scroll_back) as usize)
+            .take(areas[1].height as usize)
+            .cloned()
+            .map(|mut line| {
+                line.spans.insert(0, ratatui::text::Span::raw(" "));
+                line
+            })
+            .collect();
+        let lines = ui.selection.viewport(areas[1], lines);
+        frame.render_widget(Paragraph::new(lines), areas[1]);
+        ui.selection.highlight(frame.buffer_mut());
+        let before: String = ui.editor.text.chars().take(ui.editor.cursor).collect();
+        let before_lines = wrap(&before, width);
+        let row = before_lines.len().saturating_sub(1) as u16;
+        let column = before_lines.last().map_or(0, |s| s.width()) as u16;
+        let input_scroll = row.saturating_sub(areas[2].height.saturating_sub(3));
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(ACCENT))
+            .title(if busy {
+                ui.status.as_str()
+            } else {
+                " Message "
+            });
+        frame.render_widget(
+            Paragraph::new(input_lines.join("\n"))
+                .block(block)
+                .scroll((input_scroll, 0)),
+            areas[2],
+        );
+        frame.set_cursor_position((
+            areas[2].x + 1 + column.min(areas[2].width - 3),
+            areas[2].y + 1 + row.saturating_sub(input_scroll).min(areas[2].height - 3),
+        ));
+        let path = shorten(&footer.path_line(), area.width.saturating_sub(2) as usize);
+        let stats = footer.stats_line(&ui.usage, area.width.saturating_sub(2) as usize);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(format!(" {path}")),
+                Line::from(format!(" {stats}")),
+            ])
+            .style(Style::default().fg(TEXT)),
+            areas[3],
+        );
+        if let Some(dialog) = &ui.dialog {
+            dialog.draw(frame);
+        }
+    })?;
+    Ok(())
+}

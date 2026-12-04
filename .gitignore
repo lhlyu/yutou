@@ -1,0 +1,44 @@
+# Rust build and package output
+/target/
+/debug/
+/release/
+*.rs.bk
+*.pdb
+*.crate
+
+# Coverage and profiling
+/coverage/
+/tarpaulin-report.*
+/lcov.info
+*.profraw
+*.profdata
+/perf.data*
+/flamegraph.svg
+
+# Local configuration and agent data
+/yutou.toml
+/.yutou/
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# Editor and operating-system files
+/.idea/
+/.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Logs, temporary files and Python test caches
+*.log
+*.tmp
+*.temp
+/tmp/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Cargo.lock is intentionally tracked for this binary application.

@@ -1,0 +1,159 @@
+"""Offline PTY checks: Unicode input, real tool execution, cancellation, resize, and terminal restoration."""
+import fcntl
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import struct
+import subprocess
+import tempfile
+import termios
+import threading
+import time
+
+from terminal_screen import Screen
+
+
+class Handler(BaseHTTPRequestHandler):
+    requests = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        data = json.dumps({"data": [{"id": model, "context_window": 1000000} for model in
+                                   ["fake", "first-model", "second-model", "third-model"]]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.requests.append(body)
+        last = body['messages'][-1]
+        if last['role'] == 'tool':
+            message = {'role': 'assistant', 'content': '完成 tui-ok'}
+        else:
+            sleeping = 'sleep' in last['content']
+            command = ('printf started > started; sleep 30; printf escaped > escaped'
+                       if sleeping else 'printf tui-ok > tui.txt; cat tui.txt')
+            if 'scroll' in last['content']:
+                command = "for i in {1..80}; do printf 'scroll-line-%03d\\n' \"$i\"; done"
+            message = {'role': 'assistant', 'content': '执行命令', 'tool_calls': [{
+                'id': 'call_' + str(len(self.requests)), 'type': 'function',
+                'function': {'name': 'bash', 'arguments': json.dumps({'command': command})}}]}
+        reply = {'choices': [{'message': message,
+                              'finish_reason': 'tool_calls' if message.get('tool_calls') else 'stop'}],
+                 'usage': {'prompt_tokens': 1000, 'completion_tokens': 50,
+                           'prompt_tokens_details': {'cached_tokens': 900}, 'cost': .002}}
+        data = json.dumps(reply, ensure_ascii=False).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def main():
+    binary = Path(__file__).resolve().parents[1] / 'target/debug/yutou'
+    with tempfile.TemporaryDirectory(prefix='yutou-tui-') as folder:
+        root = Path(folder)
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        master, slave = pty.openpty()
+        original = termios.tcgetattr(slave)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 28, 110, 0, 0))
+        env = {**os.environ, 'TERM': 'xterm-256color', 'YUTOU_HOME': str(root / 'home'),
+               'YUTOU_API_KEY_ENV': 'YUTOU_OFFLINE_TEST_KEY', 'YUTOU_MODEL': 'fake', 'YUTOU_API': 'chat',
+               'YUTOU_BASE_URL': f'http://127.0.0.1:{server.server_port}/v1'}
+        env.pop('YUTOU_CONFIG', None)
+        proc = subprocess.Popen([str(binary), '--cwd', folder], stdin=slave, stdout=slave, stderr=slave, env=env)
+        output = bytearray()
+
+        def pump():
+            if select.select([master], [], [], .03)[0]:
+                try:
+                    output.extend(os.read(master, 65536))
+                except OSError:
+                    pass
+
+        def wait(predicate, description):
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                pump()
+                if predicate():
+                    return
+                if proc.poll() is not None:
+                    raise AssertionError('TUI exited: ' + output.decode(errors='replace')[-2000:])
+            raise AssertionError('Timed out: ' + description)
+
+        try:
+            wait(lambda: b'Message' in output, 'initial draw')
+            assert b'48;2;15;17;23' in output, 'dark background was not rendered'
+            assert b'38;2;240;244;248' in output, 'bright foreground was not rendered'
+            assert b'\x1b[?1000h' in output and b'\x1b[?1006h' in output, 'mouse capture was not enabled'
+            os.write(master, '你好a'.encode() + b'\x7f\r')
+            wait(lambda: len(Handler.requests) >= 2, 'tool result sent to model')
+            wait(lambda: (root / 'tui.txt').exists(), 'command executed')
+            assert Handler.requests[0]['messages'][-1]['content'] == '你好'
+            transcript = next((root / 'home/sessions').glob('*/transcript.json'))
+            wait(lambda: json.loads(transcript.read_text())[-1].get('content') == '完成 tui-ok', 'final reply saved')
+            time.sleep(.1)
+            os.write(master, b'scroll\r')
+            wait(lambda: any('scroll-line-080' in (m.get('content') or '')
+                             for m in json.loads(transcript.read_text()))
+                 and json.loads(transcript.read_text())[-1].get('content') == '完成 tui-ok', 'long history')
+            wait(lambda: b'82 lines' in output, 'long tool record collapsed')
+            time.sleep(.1)
+            screen = Screen(110, 28).parse(output)
+            row = next(i + 1 for i, line in enumerate(screen) if '82 lines' in line)
+            os.write(master, f'\x1b[<0;3;{row}M\x1b[<0;3;{row}m'.encode())
+            wait(lambda: '▾'.encode() in output, 'tool record expanded by click')
+            for _ in range(35):
+                os.write(master, b'\x1b[<65;10;5M')
+                pump()
+            wait(lambda: any('scroll-line-080' in line for line in Screen(110, 28).parse(output)),
+                 'expanded output scrolled into view')
+            requests = len(Handler.requests)
+            for code in [64, 65]:
+                before = len(output)
+                os.write(master, f'\x1b[<{code};10;5M'.encode())
+                wait(lambda: len(output) > before, 'wheel changed conversation viewport')
+                assert len(Handler.requests) == requests
+            os.write(master, b'sleep\r')
+            wait(lambda: (root / 'started').exists(), 'long command started')
+            assert Handler.requests[-1]['messages'][-1]['content'] == 'sleep', 'wheel input entered the editor'
+            os.write(master, b'\x03')
+            wait(lambda: any('cancelled' in (m.get('content') or '')
+                             for m in json.loads(transcript.read_text())), 'cancellation saved')
+            assert not (root / 'escaped').exists()
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 16, 55, 0, 0))
+            os.kill(proc.pid, signal.SIGWINCH)
+            time.sleep(.1)
+            os.write(master, b'\x04')
+            deadline = time.monotonic() + 5
+            while proc.poll() is None and time.monotonic() < deadline:
+                pump()
+            assert proc.poll() == 0, 'TUI did not exit cleanly'
+            assert termios.tcgetattr(slave) == original, 'terminal mode was not restored'
+            assert b'\x1b[?1049l' in output, 'alternate screen was not restored'
+            assert b'\x1b[?1000l' in output and b'\x1b[?1006l' in output, 'mouse capture was not restored'
+            print('TUI PTY: Unicode, tool execution, mouse scrolling, Ctrl-C, resize and terminal restoration passed')
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
+            os.close(master)
+            os.close(slave)
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == '__main__':
+    main()

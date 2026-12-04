@@ -1,0 +1,314 @@
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::{self, File, OpenOptions},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use fs2::FileExt;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    config::{Api, Config},
+    provider::{Message, Usage},
+};
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Metadata {
+    pub id: String,
+    pub cwd: PathBuf,
+    pub api: Api,
+    pub base_url: String,
+    pub api_key_env: String,
+    pub model: String,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    pub steps: usize,
+    pub usage: Usage,
+    #[serde(default)]
+    pub title: String,
+}
+
+pub struct Session {
+    pub dir: PathBuf,
+    pub meta: Metadata,
+    pub messages: Vec<Message>,
+    _lock: File,
+}
+
+pub(crate) fn private_dir(path: &Path) -> Result<()> {
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&tmp)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+
+impl Session {
+    pub fn create(home: &Path, cwd: &Path, cfg: &Config) -> Result<Self> {
+        private_dir(home)?;
+        private_dir(&home.join("sessions"))?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let id = format!("{now}-{}", std::process::id());
+        let dir = home.join("sessions").join(&id);
+        private_dir(&dir)?;
+        private_dir(&dir.join("outputs"))?;
+        let session = Self {
+            _lock: lock(&dir)?,
+            dir,
+            meta: Metadata {
+                id,
+                cwd: cwd.canonicalize()?,
+                api: cfg.api,
+                base_url: cfg.base_url.clone(),
+                api_key_env: cfg.api_key_env.clone(),
+                model: cfg.model.clone(),
+                reasoning_effort: cfg.reasoning_effort.clone(),
+                steps: 0,
+                usage: Usage::default(),
+                title: String::new(),
+            },
+            messages: Vec::new(),
+        };
+        atomic_write(&session.dir.join("prompt.md"), include_bytes!("prompt.md"))?;
+        session.save()?;
+        Ok(session)
+    }
+    pub fn open(home: &Path, id: &str, cwd: &Path) -> Result<Self> {
+        let root = home.join("sessions");
+        let dir = if id == "latest" {
+            let latest = list(home, cwd, None)?
+                .into_iter()
+                .next()
+                .context("当前目录没有历史会话")?;
+            root.join(latest.id)
+        } else {
+            ensure!(
+                !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+                "Invalid session ID"
+            );
+            root.join(id)
+        };
+        ensure!(dir.is_dir(), "Session not found: {id}");
+        let mut session = Self {
+            _lock: lock(&dir)?,
+            meta: serde_json::from_str(&fs::read_to_string(dir.join("metadata.json"))?)?,
+            dir,
+            messages: Vec::new(),
+        };
+        session.reload()?;
+        session.repair_pending(
+            "[yutou] Previous execution was interrupted; no result was recorded.",
+        )?;
+        session.save()?;
+        Ok(session)
+    }
+    pub fn prompt(&self) -> Result<String> {
+        let text = fs::read_to_string(self.dir.join("prompt.md"))
+            .context("Cannot read session prompt.md")?;
+        Ok(text.replace(
+            "{transcript_path}",
+            &self.dir.join("transcript.json").to_string_lossy(),
+        ))
+    }
+    pub fn reload(&mut self) -> Result<()> {
+        let path = self.dir.join("transcript.json");
+        let items: Vec<Message> = serde_json::from_str(&fs::read_to_string(&path)?)
+            .with_context(|| format!("Invalid context JSON; fix {} and resume", path.display()))?;
+        validate(&items)
+            .with_context(|| format!("Invalid context in {}; fix it and resume", path.display()))?;
+        self.messages = items;
+        Ok(())
+    }
+    pub fn save(&self) -> Result<()> {
+        atomic_write(
+            &self.dir.join("transcript.json"),
+            &serde_json::to_vec_pretty(&self.messages)?,
+        )?;
+        atomic_write(
+            &self.dir.join("metadata.json"),
+            &serde_json::to_vec_pretty(&self.meta)?,
+        )
+    }
+    pub fn repair_pending(&mut self, text: &str) -> Result<()> {
+        let pending = validate(&self.messages)?;
+        for id in pending.keys() {
+            self.messages.push(Message::tool(id, text.into()));
+        }
+        Ok(())
+    }
+    pub fn append_tool(&mut self, id: &str, text: String) -> Result<()> {
+        let pending = validate(&self.messages)?;
+        if pending.contains_key(id) {
+            self.messages.push(Message::tool(id, text));
+        } else {
+            self.messages.push(Message::text(
+                "user",
+                format!("[yutou bash result]\n{text}"),
+            ));
+        }
+        self.save()
+    }
+    pub fn sync_config(&mut self, cfg: &Config) {
+        self.meta.api = cfg.api;
+        self.meta.model.clone_from(&cfg.model);
+        self.meta.reasoning_effort.clone_from(&cfg.reasoning_effort);
+        self.meta.base_url.clone_from(&cfg.base_url);
+        self.meta.api_key_env.clone_from(&cfg.api_key_env);
+    }
+}
+
+fn lock(dir: &Path) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(dir.join(".lock"))?;
+    file.try_lock_exclusive()
+        .context("This session is already open in another yutou process")?;
+    Ok(file)
+}
+
+pub fn validate(messages: &[Message]) -> Result<BTreeMap<String, String>> {
+    let mut pending = BTreeMap::new();
+    let mut ids = HashSet::new();
+    for message in messages {
+        ensure!(
+            matches!(message.role.as_str(), "user" | "assistant" | "tool"),
+            "Invalid context role"
+        );
+        if message.role == "tool" {
+            let id = message
+                .tool_call_id
+                .as_deref()
+                .context("Tool result has no tool_call_id")?;
+            ensure!(
+                pending.remove(id).is_some(),
+                "Orphan or duplicate tool result: {id}"
+            );
+            ensure!(
+                message.tool_calls.is_empty(),
+                "Tool results cannot contain tool calls"
+            );
+        } else {
+            ensure!(
+                pending.is_empty(),
+                "A tool call is missing its result before the next message"
+            );
+            ensure!(
+                message.tool_call_id.is_none(),
+                "Only tool messages can have tool_call_id"
+            );
+            for call in &message.tool_calls {
+                ensure!(
+                    message.role == "assistant",
+                    "Only assistant messages can call tools"
+                );
+                ensure!(
+                    !call.id.is_empty() && ids.insert(call.id.clone()),
+                    "Missing or duplicate tool call ID"
+                );
+                pending.insert(call.id.clone(), call.function.name.clone());
+            }
+        }
+    }
+    Ok(pending)
+}
+
+pub struct Summary {
+    pub id: String,
+    pub model: String,
+    pub title: String,
+}
+
+pub fn list(home: &Path, cwd: &Path, exclude: Option<&str>) -> Result<Vec<Summary>> {
+    let root = home.join("sessions");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let cwd = cwd.canonicalize()?;
+    let mut found = Vec::new();
+    for item in fs::read_dir(root)? {
+        let path = item?.path();
+        let Ok(file) = fs::read_to_string(path.join("metadata.json")) else {
+            continue;
+        };
+        let Ok(mut meta) = serde_json::from_str::<Metadata>(&file) else {
+            continue;
+        };
+        if meta.cwd != cwd || exclude == Some(meta.id.as_str()) {
+            continue;
+        }
+        if meta.title.is_empty()
+            && let Ok(bytes) = fs::read(path.join("transcript.json"))
+            && let Ok(messages) = serde_json::from_slice::<Vec<Message>>(&bytes)
+            && let Some(text) = messages
+                .iter()
+                .find(|m| m.role == "user")
+                .and_then(|m| m.content.as_ref())
+        {
+            meta.title = text.lines().next().unwrap_or("").chars().take(60).collect();
+        }
+        if meta.title.is_empty() {
+            continue;
+        }
+        let modified = fs::metadata(path.join("metadata.json"))?.modified()?;
+        found.push((
+            modified,
+            Summary {
+                id: meta.id,
+                model: meta.model,
+                title: meta.title,
+            },
+        ));
+    }
+    found.sort_by_key(|item| std::cmp::Reverse(item.0));
+    Ok(found.into_iter().map(|(_, summary)| summary).collect())
+}
+
+pub fn restore_config(cfg: &mut Config, session: &Session, args: &crate::config::Args) {
+    cfg.reasoning_effort
+        .clone_from(&session.meta.reasoning_effort);
+    if args.model.is_none() {
+        cfg.model.clone_from(&session.meta.model);
+    }
+    if args.api.is_none() {
+        cfg.api = session.meta.api;
+    }
+    if args.base_url.is_none() {
+        cfg.base_url.clone_from(&session.meta.base_url);
+    }
+    if args.api_key_env.is_none() {
+        cfg.api_key_env.clone_from(&session.meta.api_key_env);
+    }
+}
+
+pub fn ensure_workdir(path: &Path) -> Result<()> {
+    if !path.is_dir() {
+        bail!("Working directory does not exist: {}", path.display());
+    }
+    Ok(())
+}

@@ -1,0 +1,206 @@
+use anyhow::Result;
+
+use super::{
+    ACCENT, ERROR, TEXT,
+    dialog::{Action, Dialog},
+    state::{Content, Ui},
+};
+use crate::{
+    agent::Agent,
+    provider::Usage,
+    session::{self, Session},
+};
+
+const KEYMAPS: &str = r#"# 快捷键
+
+| 按键 | 功能 |
+| --- | --- |
+| Enter | 发送消息 / 保存表单 / 恢复所选会话 |
+| Alt-Enter / Shift-Enter | 换行（Shift-Enter 需要终端支持） |
+| Ctrl-C | 停止当前任务；空闲时清空输入；关闭表单 |
+| Esc | 停止任务 / 关闭表单 |
+| Ctrl-D | 停止任务并退出 |
+| 鼠标滚轮 / PageUp / PageDown | 滚动对话 |
+| 左键拖选并松开 | 复制选中内容 |
+| Ctrl-C（有选区） | 复制选中内容 |
+| Esc（有选区） | 清除选区 |
+| 点击工具预览 | 展开 / 折叠工具记录 |
+| ← / → | 移动输入光标 |
+| Home / End | 输入开头 / 结尾；选择首个 / 最后一个会话 |
+| Backspace / Delete | 删除字符 |
+| Tab | 输入缩进；表单中下一个字段 |
+| Shift-Tab / ↑ / ↓ | 切换表单字段；↑↓ 选择会话 |
+| Ctrl-A / Ctrl-U | 表单中全选 / 清空当前字段 |"#;
+
+const HELP: &str = r#"# 指令
+
+- /config：配置网关、密钥、模型和思考等级
+- /model [NAME]：切换并记住模型
+- /thinking [LEVEL]：设置思考等级，default 使用服务默认值
+- /resume [ID]：恢复历史会话
+- /new：新会话
+- /keymaps：查看所有快捷键
+- /exit：退出"#;
+
+pub(super) fn apply_action(
+    action: Action,
+    agent: &mut Agent,
+    home: &std::path::Path,
+    ui: &mut Ui,
+) -> Result<()> {
+    match action {
+        Action::Settings {
+            base_url,
+            key,
+            model,
+            api,
+            thinking,
+        } => {
+            let mut cfg = agent.cfg.clone();
+            cfg.base_url = base_url;
+            cfg.model = model;
+            cfg.api = api;
+            cfg.reasoning_effort = parse_thinking(&thinking);
+            cfg.credentials_home = Some(home.to_path_buf());
+            cfg.validate()?;
+            cfg.save_api_key(home, &key)?;
+            cfg.save(home)?;
+            agent.session.sync_config(&cfg);
+            agent.session.save()?;
+            agent.cfg = cfg;
+            ui.push(
+                Content::Markdown,
+                ACCENT,
+                "配置已保存，下次启动自动使用。".into(),
+            );
+        }
+        Action::Model { model, thinking } => {
+            let mut cfg = agent.cfg.clone();
+            cfg.model = model;
+            cfg.reasoning_effort = parse_thinking(&thinking);
+            cfg.validate()?;
+            cfg.save(home)?;
+            agent.session.sync_config(&cfg);
+            agent.session.save()?;
+            agent.cfg = cfg;
+            ui.push(
+                Content::Markdown,
+                ACCENT,
+                format!("已切换并记住模型：{}", agent.cfg.model),
+            );
+        }
+        Action::Resume(id) => {
+            if id == agent.session.meta.id {
+                return Ok(());
+            }
+            let session = Session::open(home, &id, &agent.session.meta.cwd)?;
+            session::ensure_workdir(&session.meta.cwd)?;
+            let mut cfg = agent.cfg.clone();
+            cfg.api = session.meta.api;
+            cfg.model.clone_from(&session.meta.model);
+            cfg.reasoning_effort
+                .clone_from(&session.meta.reasoning_effort);
+            cfg.base_url.clone_from(&session.meta.base_url);
+            cfg.api_key_env.clone_from(&session.meta.api_key_env);
+            cfg.validate_settings()?;
+            cfg.save(home)?;
+            agent.session = session;
+            agent.cfg = cfg;
+            *ui = Ui::new(&agent.session.messages, agent.session.meta.usage.clone());
+            ui.push(
+                Content::Markdown,
+                ACCENT,
+                "已恢复会话，可以继续发送消息。".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn parse_thinking(value: &str) -> Option<String> {
+    if value.is_empty() || value == "default" {
+        None
+    } else {
+        Some(value.into())
+    }
+}
+
+pub(super) fn command(
+    task: &str,
+    agent: &mut Agent,
+    home: &std::path::Path,
+    ui: &mut Ui,
+) -> Result<bool> {
+    let (name, arg) = task.trim().split_once(' ').unwrap_or((task.trim(), ""));
+    match name {
+        "/exit" => return Ok(true),
+        "/config" => ui.dialog = Some(Dialog::settings(&agent.cfg)?),
+        "/new" => {
+            agent.cfg.save(home)?;
+            agent.session = Session::create(home, &agent.session.meta.cwd, &agent.cfg)?;
+            *ui = Ui::new(&[], Usage::default());
+        }
+        "/model" if arg.trim().is_empty() => ui.dialog = Some(Dialog::model(&agent.cfg)),
+        "/model" => apply_action(
+            Action::Model {
+                model: arg.trim().into(),
+                thinking: agent.cfg.thinking_label().into(),
+            },
+            agent,
+            home,
+            ui,
+        )?,
+        "/thinking" if arg.trim().is_empty() => ui.dialog = Some(Dialog::model(&agent.cfg)),
+        "/thinking" => apply_action(
+            Action::Model {
+                model: agent.cfg.model.clone(),
+                thinking: arg.trim().into(),
+            },
+            agent,
+            home,
+            ui,
+        )?,
+        "/resume" if arg.trim().is_empty() || arg.trim() == "latest" => {
+            let items = session::list(home, &agent.session.meta.cwd, Some(&agent.session.meta.id))?;
+            if items.is_empty() {
+                ui.push(
+                    Content::Markdown,
+                    ACCENT,
+                    "当前目录没有其他历史会话。".into(),
+                );
+            } else if arg.trim() == "latest" {
+                apply_action(Action::Resume(items[0].id.clone()), agent, home, ui)?;
+            } else {
+                ui.dialog = Some(Dialog::sessions(items));
+            }
+        }
+        "/resume" => apply_action(Action::Resume(arg.trim().into()), agent, home, ui)?,
+        "/keymaps" => ui.push(Content::Markdown, TEXT, KEYMAPS.into()),
+        "/help" => ui.push(Content::Markdown, TEXT, HELP.into()),
+        _ => ui.push(
+            Content::Markdown,
+            ERROR,
+            "未知指令，输入 /help 查看。".into(),
+        ),
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn exit_command_quits_without_changing_the_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::default();
+        let session = Session::create(temp.path(), temp.path(), &cfg).unwrap();
+        let mut agent = Agent { cfg, session };
+        let mut ui = Ui::new(&[], Usage::default());
+        assert!(command("/exit", &mut agent, temp.path(), &mut ui).unwrap());
+        assert!(agent.session.messages.is_empty());
+        assert!(HELP.contains("/exit"));
+        assert!(!HELP.contains("/quit"));
+    }
+}

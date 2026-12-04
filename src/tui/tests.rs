@@ -1,0 +1,194 @@
+use super::*;
+use super::{
+    editor::wrap,
+    render::draw,
+    state::{Content, Ui},
+};
+use crate::provider::Usage;
+use ratatui::style::Modifier;
+#[test]
+fn scrolling_is_bounded_and_keeps_header_and_input_fixed() {
+    use ratatui::backend::TestBackend;
+    let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
+    let mut ui = Ui::new(&[], Usage::default());
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    ui.editor.text = "draft stays here".into();
+    ui.push(
+        Content::Markdown,
+        TEXT,
+        (0..100)
+            .map(|i| format!("line-{i:03}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    let screen = |terminal: &Terminal<TestBackend>| {
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(80)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+    };
+    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    let bottom = screen(&terminal);
+    assert!(bottom.join("\n").contains("line-099"));
+    ui.scroll_up(u16::MAX);
+    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    let top = screen(&terminal);
+    assert!(top.join("\n").contains("line-000"));
+    assert!(!top.join("\n").contains("line-099"));
+    assert_eq!(bottom[0], top[0]);
+    assert_eq!(bottom[14], top[14]);
+    assert!(top[14].contains("draft stays here"));
+    ui.scroll_up(100);
+    assert_eq!(ui.scroll_back, ui.max_scroll);
+    ui.scroll_down(u16::MAX);
+    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    assert!(screen(&terminal).join("\n").contains("line-099"));
+    ui.scroll_up(u16::MAX);
+    ui.entries.clear();
+    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    assert_eq!(ui.scroll_back, 0);
+}
+
+#[test]
+fn markdown_preview_and_two_line_footer_have_no_role_or_shortcut_labels() {
+    use ratatui::backend::TestBackend;
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    let cfg = crate::config::Config {
+        model: "test-model".into(),
+        reasoning_effort: Some("high".into()),
+        ..crate::config::Config::default()
+    };
+    let mut footer = Footer::new(&cfg, std::path::Path::new("/tmp/project"));
+    footer.branch = Some("main".into());
+    footer.info.context_window = Some(1_000_000);
+    let mut ui = Ui::new(
+        &[],
+        Usage {
+            input: 1000,
+            output: 50,
+            cached: 900,
+            last_input: 1000,
+            last_cached: 900,
+            context_tokens: 1050,
+            cost_usd: Some(0.002),
+            ..Usage::default()
+        },
+    );
+    ui.entries.clear();
+    ui.push(
+        Content::Markdown,
+        TEXT,
+        "# Hello\n\n**bold** and `code`\n\n- first\n\n```rust\nfn main() {}\n```".into(),
+    );
+    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    let lines: Vec<_> = terminal
+        .backend()
+        .buffer()
+        .content
+        .chunks(120)
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+        .collect();
+    let text = lines.join("\n");
+    for raw in [
+        "YOU",
+        "YUTOU",
+        "# Hello",
+        "**bold**",
+        "```",
+        "Enter send",
+        "Ctrl-D quit",
+    ] {
+        assert!(!text.contains(raw), "unrendered UI text: {raw}");
+    }
+    assert!(text.contains("• first"));
+    assert!(lines[28].contains("/tmp/project (main)"));
+    assert!(lines[29].contains("↑100 ↓50 R900 CH90.0% $0.002 0.1%/1.0M"));
+    assert!(lines[29].trim_end().ends_with("test-model · high"));
+    assert!(
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .any(|cell| cell.symbol() == "b" && cell.modifier.contains(Modifier::BOLD))
+    );
+}
+
+#[test]
+fn tool_cards_collapse_expand_and_restore_as_one_record() {
+    use crate::agent::Event;
+    use ratatui::backend::TestBackend;
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    let mut ui = Ui::new(&[], Usage::default());
+    ui.entries.clear();
+    ui.apply(Event::ToolStart("echo test".into()));
+    ui.apply(Event::ToolEnd(
+        "first\nsecond\nthird\nfourth\n[exit 0]".into(),
+    ));
+    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    let text = |terminal: &Terminal<TestBackend>| {
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(80)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(text(&terminal).contains("6 lines"));
+    assert!(text(&terminal).contains("first"));
+    assert!(!text(&terminal).contains("second"));
+    let area = ui.tool_hits[0].area;
+    ui.toggle_tool(area.x, area.y + 2);
+    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    assert!(text(&terminal).contains("second"));
+    assert!(text(&terminal).contains("▾ 6 lines"));
+    let area = ui.tool_hits[0].area;
+    ui.toggle_tool(area.x, area.y + 2);
+    draw(&mut terminal, &mut ui, &footer, false).unwrap();
+    assert!(!text(&terminal).contains("second"));
+    let call = serde_json::from_value(serde_json::json!({"role":"assistant", "content":null,
+        "tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"echo test\"}"}}]})).unwrap();
+    let restored = Ui::new(
+        &[
+            call,
+            crate::provider::Message::tool("c1", "first\nsecond".into()),
+        ],
+        Usage::default(),
+    );
+    assert_eq!(restored.entries.len(), 1);
+    assert!(
+        restored.entries[0]
+            .text
+            .contains("$ echo test\nfirst\nsecond")
+    );
+    assert!(!restored.entries[0].expanded);
+}
+
+#[test]
+fn unicode_editing_and_paste_cannot_inject_terminal_controls() {
+    let mut ui = Ui::new(&[], Usage::default());
+    ui.editor.insert("你好🦀");
+    ui.editor.cursor = 1;
+    ui.editor.insert("a");
+    ui.editor.key(crossterm::event::KeyEvent::from(
+        crossterm::event::KeyCode::Delete,
+    ));
+    ui.editor.key(crossterm::event::KeyEvent::from(
+        crossterm::event::KeyCode::Backspace,
+    ));
+    assert_eq!(ui.editor.text, "你🦀");
+    assert_eq!(clean("a\x1b[2J\x07\t中\n"), "a[2J    中\n");
+    assert_eq!(wrap("你好ab", 4), vec!["你好", "ab"]);
+}
