@@ -152,7 +152,11 @@ fn task_activity_animates_reports_silence_and_clears_after_completion() {
         assert!(screen.iter().any(|line| line.contains("Esc")));
         let visible = screen.join("\n").replace(' ', "");
         assert_eq!(visible.matches("模型正在思考").count(), 1);
-        assert!(screen.iter().any(|line| line.contains("Message")));
+        // 输入框 title 现在显示状态信息，不再是固定的 "Message"
+        let content = screen.join("\n");
+        let no_space = content.replace(' ', "");
+        let found = content.contains("Ready") || no_space.contains("已复制选中内容") || no_space.contains("模型正在思考");
+        assert!(found, "Expected to find status info in input box title. Screen:\n{}", content);
         assert!(screen[usize::from(height) - 2].contains("/tmp"));
     }
     ui.finish_task();

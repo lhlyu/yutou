@@ -182,13 +182,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         let row = before_lines.len().saturating_sub(1).min(u16::MAX as usize) as u16;
         let column = before_lines.last().map_or(0, |s| s.width()) as u16;
         let input_scroll = row.saturating_sub(areas[2].height.saturating_sub(3));
-        let input_title = if let Some(activity_text) = ui.activity_line(std::time::Instant::now()) {
-            if !ui.editor.images.is_empty() {
-                format!(" {} · 图片 × {} ", activity_text, ui.editor.images.len())
-            } else {
-                format!(" {} ", activity_text)
-            }
-        } else if !ui.editor.images.is_empty() {
+        let input_title = if !ui.editor.images.is_empty() {
             format!(" {} · 图片 × {} ", ui.status, ui.editor.images.len())
         } else {
             format!(" {} ", ui.status)
