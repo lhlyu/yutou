@@ -194,15 +194,18 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
                             if key.code == KeyCode::Char('d') && ctrl { quitting = true; ui.dialog = None; }
                             else if key.code == KeyCode::Esc || (key.code == KeyCode::Char('c') && ctrl) {
                                 ui.dialog = None;
-                            } else {
-                                let action = ui.dialog.as_mut().unwrap().key(key);
+                            } else if let Some(dialog) = ui.dialog.as_mut() {
+                                let action = dialog.key(key);
                                 let result = match action {
                                     Ok(Some(action)) => apply_action(action, idle.as_mut().unwrap(), &home, &mut ui),
                                     Ok(None) => continue,
                                     Err(err) => Err(err),
                                 };
-                                if let Err(err) = result { ui.dialog.as_mut().unwrap().error = format!("{err:#}"); }
-                                else {
+                                if let Err(err) = result {
+                                    if let Some(dialog) = ui.dialog.as_mut() {
+                                        dialog.error = format!("{err:#}");
+                                    }
+                                } else {
                                     ui.dialog = None;
                                 }
                             }
@@ -241,15 +244,15 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
                             KeyCode::Enter if paste_worker.is_some() => ui.status = "图片或文本正在粘贴，请稍后发送".into(),
                             KeyCode::Enter if worker.is_none() && (!ui.editor.text.trim().is_empty() || !ui.editor.images.is_empty()) => {
                                 ui.selection.clear();
-                                let is_command = ui.editor.text.trim().starts_with('/');
                                 let task = ui.editor.take_text();
-                                if task.trim().is_empty() && ui.editor.images.is_empty() {
+                                let trimmed = task.trim();
+                                if trimmed.is_empty() && ui.editor.images.is_empty() {
                                     ui.status = "消息为空".into();
                                     continue;
                                 }
                                 ui.scroll_back = 0;
                                 let mut agent = idle.take().unwrap();
-                                if is_command {
+                                if trimmed.starts_with('/') {
                                     match command(&task, &mut agent, &home, &mut ui) {
                                         Ok(true) => quitting = true,
                                         Ok(false) => {},
