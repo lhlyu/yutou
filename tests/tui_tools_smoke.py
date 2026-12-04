@@ -39,7 +39,7 @@ def main():
             terminal.send(f'\x1b[<0;3;{row}M\x1b[<0;3;{row}m')
 
         try:
-            terminal.wait(lambda: b'Message' in terminal.output, 'startup')
+            terminal.wait(lambda: b'Ready' in terminal.output, 'startup')
             terminal.send('scroll\r')
             terminal.wait(lambda: any('82 lines' in line for line in screen()), 'collapsed tool record')
             time.sleep(.1)

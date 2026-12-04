@@ -51,7 +51,7 @@ def check_exit(binary, root, base_url, running, resized):
         wait(lambda: b'shell-ready> ' in output, 'initial shell prompt')
         shell_mode = termios.tcgetattr(slave)
         os.write(master, (shlex.quote(str(binary)) + '\n').encode())
-        wait(lambda: b'Message' in output, 'TUI startup')
+        wait(lambda: b'Ready' in output, 'TUI startup')
         if running:
             os.write(master, b'sleep\r')
             wait(lambda: (root / 'started').exists(), 'tool execution')

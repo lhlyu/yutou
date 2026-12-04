@@ -139,7 +139,7 @@ def main():
             terminal = Terminal(root, {'YUTOU_MODEL': 'stale-model',
                                        'YUTOU_BASE_URL': 'http://127.0.0.1:9/v1',
                                        'YUTOU_API_KEY': secrets.token_urlsafe(20)})
-            terminal.wait(lambda: b'Message' in terminal.output, 'restart with saved settings over stale environment')
+            terminal.wait(lambda: b'Ready' in terminal.output, 'restart with saved settings over stale environment')
             terminal.send('restarttask\r')
             terminal.wait(lambda: completed('restarttask'), 'saved credentials used after restart')
             assert AuthHandler.requests[-1]['model'] == 'second-model'

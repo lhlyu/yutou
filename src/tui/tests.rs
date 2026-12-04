@@ -149,25 +149,59 @@ fn task_activity_animates_reports_silence_and_clears_after_completion() {
             .chunks(80)
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
             .collect();
-        assert!(screen.iter().any(|line| line.contains("Esc")));
-        let visible = screen.join("\n").replace(' ', "");
+        let input_height = 15usize.min(usize::from(height) - 5);
+        let title_row = usize::from(height) - 2 - input_height;
+        let title = screen[title_row].replace([' ', '─'], "");
+        assert!(title.starts_with('┌') && title.ends_with('┐'));
+        assert!(title.contains("模型正在思考"));
+        assert!(title.contains("Esc停止"));
+        let visible = screen.join("\n").replace([' ', '─'], "");
         assert_eq!(visible.matches("模型正在思考").count(), 1);
-        // 输入框 title 现在显示状态信息，不再是固定的 "Message"
-        let content = screen.join("\n");
-        let no_space = content.replace(' ', "");
-        let found = content.contains("Ready")
-            || no_space.contains("已复制选中内容")
-            || no_space.contains("模型正在思考");
-        assert!(
-            found,
-            "Expected to find status info in input box title. Screen:\n{}",
-            content
-        );
+        assert_eq!(visible.matches("Esc停止").count(), 1);
         assert!(screen[usize::from(height) - 2].contains("/tmp"));
     }
     ui.finish_task();
     assert!(ui.activity_line(Instant::now()).is_none());
     assert_eq!(ui.status, "Ready");
+}
+
+#[test]
+fn activity_in_input_title_keeps_the_full_conversation_height() {
+    use crate::agent::Event;
+    use ratatui::backend::TestBackend;
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
+    let mut ui = Ui::new(&[], Usage::default());
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    ui.entries.clear();
+    ui.push(Content::Markdown, TEXT, "history\n".repeat(100));
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    let idle_scroll = ui.max_scroll;
+    ui.start_task();
+    ui.apply(Event::Status("正在生成工具命令".into()));
+    ui.editor.images.push(crate::provider::Image::png(b"test"));
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert_eq!(ui.max_scroll, idle_scroll);
+    let title: String = terminal.backend().buffer().content[13 * 80..14 * 80]
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    let title = title.replace([' ', '─'], "");
+    assert!(title.starts_with('┌') && title.ends_with('┐'));
+    assert!(title.contains("正在生成工具命令"), "{title}");
+    assert!(title.contains("图片×1"));
+    ui.finish_task();
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert_eq!(ui.max_scroll, idle_scroll);
+    let title: String = terminal.backend().buffer().content[13 * 80..14 * 80]
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(title.contains("Ready"));
+    assert!(!title.contains("Esc"));
 }
 
 #[test]

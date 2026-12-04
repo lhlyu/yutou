@@ -115,7 +115,7 @@ def main():
             raise AssertionError('Timed out: ' + description)
 
         try:
-            wait(lambda: b'Message' in output, 'initial draw')
+            wait(lambda: b'Ready' in output, 'initial draw')
             assert b'48;2;15;17;23' in output, 'dark background was not rendered'
             assert b'38;2;240;244;248' in output, 'bright foreground was not rendered'
             assert b'\x1b[?1000h' in output and b'\x1b[?1006h' in output, 'mouse capture was not enabled'
@@ -136,7 +136,8 @@ def main():
                  'reasoning activity shown before any reply text')
             screen = Screen(110, 28).parse(output)
             assert sum(line.count('模型正在思考') for line in screen) == 1, 'reasoning status was duplicated'
-            assert any('Message' in line for line in screen), 'input title was replaced with task status'
+            assert any(line.startswith('┌') and '模型正在思考' in line and 'Esc' in line
+                       for line in screen), 'activity was not shown in the input title'
             activity = next(line for line in screen if 'Esc' in line)
             wait(lambda: any('Esc' in line and line != activity
                              for line in Screen(110, 28).parse(output)), 'waiting indicator animated')

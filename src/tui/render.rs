@@ -44,12 +44,11 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         let width = area.width.saturating_sub(4).max(1) as usize;
         let input_lines = ui.editor.wrapped(width, false);
         let activity = ui.activity_line(Instant::now());
-        let activity_height = u16::from(activity.is_some());
         let input_height = input_lines
             .len()
             .saturating_add(2)
             .clamp(3, 15)
-            .min(usize::from(area.height - activity_height) - 5) as u16;
+            .min(usize::from(area.height) - 5) as u16;
         let areas = Layout::vertical([
             Constraint::Length(1),
             Constraint::Min(2),
@@ -57,25 +56,12 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
             Constraint::Length(2),
         ])
         .split(area);
-        let conversation =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(activity_height)])
-                .split(areas[1]);
-        let content_area = conversation[0];
+        let content_area = areas[1];
         let title = if activity.is_some() && ui.status == "Ready" {
             " 芋头".into()
         } else {
             format!(" 芋头 · {}", ui.status)
         };
-        if let Some(activity) = activity {
-            frame.render_widget(
-                Paragraph::new(format!(
-                    " {}",
-                    shorten(&activity, area.width.saturating_sub(2) as usize)
-                ))
-                .style(Style::default().fg(ACCENT)),
-                conversation[1],
-            );
-        }
         frame.render_widget(
             Paragraph::new(title).style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
             areas[0],
@@ -182,11 +168,16 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         let row = before_lines.len().saturating_sub(1).min(u16::MAX as usize) as u16;
         let column = before_lines.last().map_or(0, |s| s.width()) as u16;
         let input_scroll = row.saturating_sub(areas[2].height.saturating_sub(3));
+        let input_title = activity.as_deref().unwrap_or(&ui.status);
         let input_title = if !ui.editor.images.is_empty() {
-            format!(" {} · 图片 × {} ", ui.status, ui.editor.images.len())
+            format!("{input_title} · 图片 × {}", ui.editor.images.len())
         } else {
-            format!(" {} ", ui.status)
+            input_title.to_owned()
         };
+        let input_title = format!(
+            " {} ",
+            shorten(&input_title, areas[2].width.saturating_sub(4) as usize)
+        );
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(ACCENT))
