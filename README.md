@@ -32,5 +32,6 @@ yutou
 | `/model` | 切换模型 |
 | `/resume` | 恢复会话 |
 | `/new` | 新会话 |
+| `/copy` | 复制最近一条模型回复 |
 | `/keymaps` | 快捷键 |
 | `/exit` | 退出 |
