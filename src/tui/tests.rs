@@ -19,7 +19,7 @@ fn row_text(cells: &[ratatui::buffer::Cell]) -> String {
     text
 }
 #[test]
-fn scrolling_is_bounded_and_keeps_header_and_input_fixed() {
+fn scrolling_is_bounded_and_keeps_input_fixed() {
     use ratatui::backend::TestBackend;
     let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
     let mut ui = Ui::new(&[], Usage::default());
@@ -31,7 +31,7 @@ fn scrolling_is_bounded_and_keeps_header_and_input_fixed() {
     ui.push(
         Content::Markdown,
         TEXT,
-        (0..100)
+        (0..200)
             .map(|i| format!("line-{i:03}"))
             .collect::<Vec<_>>()
             .join("\n"),
@@ -47,20 +47,20 @@ fn scrolling_is_bounded_and_keeps_header_and_input_fixed() {
     };
     draw(&mut terminal, &mut ui, &footer).unwrap();
     let bottom = screen(&terminal);
-    assert!(bottom.join("\n").contains("line-099"));
+    assert!(bottom.join("\n").contains("line-199"));
     ui.scroll_up(u16::MAX);
     draw(&mut terminal, &mut ui, &footer).unwrap();
     let top = screen(&terminal);
     assert!(top.join("\n").contains("line-000"));
-    assert!(!top.join("\n").contains("line-099"));
-    assert_eq!(bottom[0], top[0]);
+    assert!(!top.join("\n").contains("line-199"));
+    assert!(top[0].contains("line-000"));
     assert_eq!(bottom[14], top[14]);
     assert!(top[14].contains("draft stays here"));
     ui.scroll_up(100);
     assert_eq!(ui.scroll_back, ui.max_scroll);
     ui.scroll_down(u16::MAX);
     draw(&mut terminal, &mut ui, &footer).unwrap();
-    assert!(screen(&terminal).join("\n").contains("line-099"));
+    assert!(screen(&terminal).join("\n").contains("line-199"));
     ui.scroll_up(u16::MAX);
     ui.entries.clear();
     draw(&mut terminal, &mut ui, &footer).unwrap();
@@ -92,7 +92,7 @@ fn input_shows_up_to_thirteen_lines_and_scrolls_with_the_cursor() {
                 .chunks(80)
                 .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
                 .collect();
-            let visible = count.min(13).min(usize::from(height) - 7);
+            let visible = count.min(13).min(usize::from(height) - 6);
             let input: Vec<_> = lines
                 .iter()
                 .filter(|line| line.contains("draft-line-"))
@@ -101,7 +101,7 @@ fn input_shows_up_to_thirteen_lines_and_scrolls_with_the_cursor() {
             for (line, index) in input.iter().zip(count - visible..count) {
                 assert!(line.contains(&format!("draft-line-{index:02}")));
             }
-            assert!(lines[0].contains("Ready"));
+            assert!(lines[0].trim().is_empty());
             assert!(lines[usize::from(height) - 2].contains("/tmp"));
         }
     }
@@ -161,7 +161,7 @@ fn task_activity_animates_reports_silence_and_clears_after_completion() {
             .chunks(80)
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
             .collect();
-        let input_height = 15usize.min(usize::from(height) - 5);
+        let input_height = 15usize.min(usize::from(height) - 4);
         let title_row = usize::from(height) - 2 - input_height;
         let title = screen[title_row].replace([' ', '─'], "");
         assert!(screen[title_row].starts_with("─── "));
@@ -354,10 +354,16 @@ fn markdown_preview_and_two_line_footer_have_no_role_or_shortcut_labels() {
     ] {
         assert!(!text.contains(raw), "unrendered UI text: {raw}");
     }
+    assert!(lines[0].contains("Hello"));
     assert!(text.contains("• first"));
     assert!(lines[28].contains("/tmp/project (main)"));
     assert!(lines[29].contains("↑100 ↓50 R900 CH90.0% $0.002 0.1%/1.0M"));
     assert!(lines[29].trim_end().ends_with("test-model · high"));
+    assert!(
+        terminal.backend().buffer().content[28 * 120..]
+            .iter()
+            .all(|cell| cell.fg == MUTED)
+    );
     assert!(
         terminal
             .backend()
@@ -391,13 +397,13 @@ fn empty_assistant_replies_do_not_add_gaps_between_tools() {
             }
             ui.apply(Event::AssistantStart);
             draw(&mut terminal, &mut ui, &footer).unwrap();
-            assert_eq!(ui.max_scroll as usize, (count * 2).saturating_sub(12));
+            assert_eq!(ui.max_scroll as usize, (count * 2).saturating_sub(13));
             assert_eq!(ui.tool_hits.len(), count.min(6));
             let positions: Vec<_> = ui.tool_hits.iter().map(|hit| hit.area.y).collect();
             assert_eq!(
                 positions,
                 (0..count.min(6))
-                    .map(|index| 1 + index as u16 * 2)
+                    .map(|index| u16::from(count > 6) + index as u16 * 2)
                     .collect::<Vec<_>>()
             );
             for &row in &positions {
@@ -432,7 +438,7 @@ fn empty_assistant_replies_do_not_add_gaps_between_tools() {
             ui.scroll_up(u16::MAX);
             draw(&mut terminal, &mut ui, &footer).unwrap();
             assert_eq!(ui.tool_hits[0].entry, 1);
-            assert_eq!(ui.tool_hits[0].area.y, 1);
+            assert_eq!(ui.tool_hits[0].area.y, 0);
         }
     }
 }

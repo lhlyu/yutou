@@ -4,7 +4,7 @@ use anyhow::Result;
 use ratatui::{
     Terminal,
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Block, Borders, Padding, Paragraph},
 };
@@ -48,24 +48,14 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
             .len()
             .saturating_add(2)
             .clamp(3, 15)
-            .min(usize::from(area.height) - 5) as u16;
+            .min(usize::from(area.height) - 4) as u16;
         let areas = Layout::vertical([
-            Constraint::Length(1),
             Constraint::Min(2),
             Constraint::Length(input_height),
             Constraint::Length(2),
         ])
         .split(area);
-        let content_area = areas[1];
-        let title = if activity.is_some() && ui.status == "Ready" {
-            " 芋头".into()
-        } else {
-            format!(" 芋头 · {}", ui.status)
-        };
-        frame.render_widget(
-            Paragraph::new(title).style(Style::default().fg(SYSTEM).add_modifier(Modifier::BOLD)),
-            areas[0],
-        );
+        let content_area = areas[0];
         let content_width = area.width.saturating_sub(2).max(1) as usize;
         for entry in &mut ui.entries {
             if entry.dirty || entry.render_width != content_width {
@@ -169,7 +159,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         let before_lines = ui.editor.wrapped(width, true);
         let row = before_lines.len().saturating_sub(1).min(u16::MAX as usize) as u16;
         let column = before_lines.last().map_or(0, |s| s.width()) as u16;
-        let input_scroll = row.saturating_sub(areas[2].height.saturating_sub(3));
+        let input_scroll = row.saturating_sub(areas[1].height.saturating_sub(3));
         let input_title = activity.unwrap_or_else(|| {
             let images = ui.editor.image_count();
             if ui.status == "Ready" && images > 0 {
@@ -183,7 +173,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
             Span::styled(
                 format!(
                     "{} ",
-                    shorten(&input_title, areas[2].width.saturating_sub(6) as usize)
+                    shorten(&input_title, areas[1].width.saturating_sub(6) as usize)
                 ),
                 Style::default().fg(SYSTEM),
             ),
@@ -198,11 +188,11 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                 .style(Style::default().fg(USER))
                 .block(block)
                 .scroll((input_scroll, 0)),
-            areas[2],
+            areas[1],
         );
         frame.set_cursor_position((
-            areas[2].x + 1 + column.min(areas[2].width - 3),
-            areas[2].y + 1 + row.saturating_sub(input_scroll).min(areas[2].height - 3),
+            areas[1].x + 1 + column.min(areas[1].width - 3),
+            areas[1].y + 1 + row.saturating_sub(input_scroll).min(areas[1].height - 3),
         ));
         let path = shorten(&footer.path_line(), area.width.saturating_sub(2) as usize);
         let stats = footer.stats_line(&ui.usage, area.width.saturating_sub(2) as usize);
@@ -211,8 +201,8 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                 Line::from(format!(" {path}")),
                 Line::from(format!(" {stats}")),
             ])
-            .style(Style::default().fg(SYSTEM)),
-            areas[3],
+            .style(Style::default().fg(MUTED)),
+            areas[2],
         );
         if let Some(dialog) = &ui.dialog {
             dialog.draw(frame);
