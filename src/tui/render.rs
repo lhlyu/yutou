@@ -183,9 +183,9 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         let column = before_lines.last().map_or(0, |s| s.width()) as u16;
         let input_scroll = row.saturating_sub(areas[2].height.saturating_sub(3));
         let input_title = if !ui.editor.images.is_empty() {
-            format!(" 输入 · 图片 × {} ", ui.editor.images.len())
+            format!(" {} · 图片 × {} ", ui.status, ui.editor.images.len())
         } else {
-            " 输入 ".into()
+            format!(" {} ", ui.status)
         };
         let block = Block::default()
             .borders(Borders::ALL)
