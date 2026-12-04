@@ -19,6 +19,7 @@ from terminal_screen import Screen
 
 class Handler(BaseHTTPRequestHandler):
     requests = []
+    final_text = '完成 tui-ok'
     progress_release = threading.Event()
 
     def log_message(self, *args):
@@ -58,7 +59,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             return
         if last['role'] == 'tool':
-            message = {'role': 'assistant', 'content': '完成 tui-ok'}
+            message = {'role': 'assistant', 'content': self.final_text}
         else:
             sleeping = 'sleep' in last['content']
             command = ('printf started > started; sleep 30; printf escaped > escaped'
@@ -168,12 +169,14 @@ def main():
             wait(lambda: all('Esc 停止' not in line for line in Screen(110, 28).parse(output)),
                  'activity cleared after completion')
             time.sleep(.1)
+            Handler.final_text = '完成 scroll-ok'
             os.write(master, b'scroll\r')
             wait(lambda: any('scroll-line-080' in (m.get('content') or '')
                              for m in json.loads(transcript.read_text()))
-                 and json.loads(transcript.read_text())[-1].get('content') == '完成 tui-ok', 'long history')
-            wait(lambda: b'82 lines' in output, 'long tool record collapsed')
-            time.sleep(.1)
+                 and json.loads(transcript.read_text())[-1].get('content') == Handler.final_text, 'long history')
+            wait(lambda: any('82 lines' in line for line in Screen(110, 28).parse(output))
+                 and any(Handler.final_text in line for line in Screen(110, 28).parse(output)),
+                 'final reply drawn before reading mouse coordinates')
             screen = Screen(110, 28).parse(output)
             row = next(i + 1 for i, line in enumerate(screen) if '82 lines' in line)
             os.write(master, f'\x1b[<0;3;{row}M\x1b[<0;3;{row}m'.encode())

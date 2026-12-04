@@ -248,16 +248,19 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
                                     ui.status = "消息为空".into();
                                     continue;
                                 }
-                                ui.scroll_back = 0;
                                 let mut agent = idle.take().unwrap();
                                 if trimmed.starts_with('/') && images.is_empty() {
-                                    match command(&task, &mut agent, &home, &mut ui) {
+                                    match command(&task, &mut agent, &home, &mut ui).await {
                                         Ok(true) => quitting = true,
                                         Ok(false) => {},
-                                        Err(err) => ui.push(Content::Markdown, ERROR, format!("{err:#}")),
+                                        Err(err) => {
+                                            ui.scroll_back = 0;
+                                            ui.push(Content::Markdown, ERROR, format!("{err:#}"));
+                                        }
                                     }
                                     idle = Some(agent);
                                 } else {
+                                    ui.scroll_back = 0;
                                     let message = Message::user(task, images);
                                     ui.push(Content::Markdown, USER, message.display_text());
                                     ui.start_task();

@@ -1,7 +1,7 @@
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 
 use super::{
-    MUTED, SYSTEM,
+    MUTED, SYSTEM, clipboard,
     dialog::{Action, Dialog},
     state::{Content, Ui},
 };
@@ -41,6 +41,7 @@ const HELP: &str = r#"# 指令
 - /thinking [LEVEL]：设置思考等级，default 使用服务默认值
 - /resume [ID]：恢复历史会话
 - /new：新会话
+- /copy：复制最近一条模型回复
 - /keymaps：查看所有快捷键
 - /exit：退出"#;
 
@@ -131,13 +132,14 @@ fn parse_thinking(value: &str) -> Option<String> {
     }
 }
 
-pub(super) fn command(
+pub(super) async fn command(
     task: &str,
     agent: &mut Agent,
     home: &std::path::Path,
     ui: &mut Ui,
 ) -> Result<bool> {
     let (name, arg) = task.trim().split_once(' ').unwrap_or((task.trim(), ""));
+    let entry_count = ui.entries.len();
     match name {
         "/exit" => return Ok(true),
         "/config" => ui.dialog = Some(Dialog::settings(&agent.cfg)?),
@@ -184,6 +186,20 @@ pub(super) fn command(
             }
         }
         "/resume" => apply_action(Action::Resume(arg.trim().into()), agent, home, ui)?,
+        "/copy" => {
+            ensure!(arg.trim().is_empty(), "用法：/copy");
+            let reply = agent
+                .session
+                .messages
+                .iter()
+                .rev()
+                .filter(|message| message.role == "assistant")
+                .filter_map(|message| message.content.as_deref())
+                .find(|text| !text.trim().is_empty())
+                .context("当前会话还没有可复制的模型回复")?;
+            clipboard::copy(reply).await.context("复制模型回复失败")?;
+            ui.status = "已复制最后一条模型回复".into();
+        }
         "/keymaps" => ui.push(Content::Markdown, SYSTEM, KEYMAPS.into()),
         "/help" => ui.push(Content::Markdown, SYSTEM, HELP.into()),
         _ => ui.push(
@@ -191,6 +207,9 @@ pub(super) fn command(
             SYSTEM,
             "未知指令，输入 /help 查看。".into(),
         ),
+    }
+    if ui.entries.len() > entry_count {
+        ui.scroll_back = 0;
     }
     Ok(false)
 }
@@ -200,8 +219,8 @@ mod tests {
     use super::*;
     use crate::config::Config;
 
-    #[test]
-    fn new_and_resumed_sessions_show_instruction_paths_without_changing_history() {
+    #[tokio::test]
+    async fn new_and_resumed_sessions_show_instruction_paths_without_changing_history() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("home");
         let cwd = temp.path().join("project");
@@ -214,7 +233,7 @@ mod tests {
         let expected = session.instruction_summary().unwrap().unwrap();
         let mut agent = Agent { cfg, session };
         let mut ui = Ui::new(&[], Usage::default());
-        command("/new", &mut agent, &home, &mut ui).unwrap();
+        command("/new", &mut agent, &home, &mut ui).await.unwrap();
         assert_ne!(agent.session.meta.id, id);
         assert_eq!(ui.entries.last().unwrap().text, expected);
         assert!(agent.session.messages.is_empty());
@@ -224,14 +243,50 @@ mod tests {
         assert!(agent.session.messages.is_empty());
     }
 
-    #[test]
-    fn exit_command_quits_without_changing_the_session() {
+    #[tokio::test]
+    async fn copy_without_reply_or_with_arguments_does_not_change_the_session() {
         let temp = tempfile::tempdir().unwrap();
         let cfg = Config::default();
         let session = Session::create(temp.path(), temp.path(), &cfg).unwrap();
         let mut agent = Agent { cfg, session };
         let mut ui = Ui::new(&[], Usage::default());
-        assert!(command("/exit", &mut agent, temp.path(), &mut ui).unwrap());
+        let error = command("/copy", &mut agent, temp.path(), &mut ui)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("还没有可复制的模型回复"));
+        assert!(agent.session.messages.is_empty());
+        agent.session.messages = vec![
+            crate::provider::Message::text("user", "user text"),
+            crate::provider::Message::text("assistant", " \n"),
+        ];
+        let before = serde_json::to_value(&agent.session.messages).unwrap();
+        let error = command("/copy", &mut agent, temp.path(), &mut ui)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("还没有可复制的模型回复"));
+        let error = command("/copy extra", &mut agent, temp.path(), &mut ui)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("用法：/copy"));
+        assert_eq!(
+            serde_json::to_value(&agent.session.messages).unwrap(),
+            before
+        );
+        assert_eq!(ui.status, "Ready");
+    }
+
+    #[tokio::test]
+    async fn exit_command_quits_without_changing_the_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::default();
+        let session = Session::create(temp.path(), temp.path(), &cfg).unwrap();
+        let mut agent = Agent { cfg, session };
+        let mut ui = Ui::new(&[], Usage::default());
+        assert!(
+            command("/exit", &mut agent, temp.path(), &mut ui)
+                .await
+                .unwrap()
+        );
         assert!(agent.session.messages.is_empty());
         assert!(HELP.contains("/exit"));
         assert!(!HELP.contains("/quit"));
