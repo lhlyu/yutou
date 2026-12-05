@@ -53,7 +53,16 @@ pub struct Session {
     pub dir: PathBuf,
     pub meta: Metadata,
     pub messages: Vec<Message>,
-    _lock: File,
+    _lock: SessionLock,
+}
+
+struct SessionLock(File);
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        // Closing alone can leave flock held by a forked child's descriptor until exec.
+        let _ = FileExt::unlock(&self.0);
+    }
 }
 
 pub(crate) fn private_dir(path: &Path) -> Result<()> {
@@ -263,7 +272,7 @@ impl Session {
     }
 }
 
-fn lock(dir: &Path) -> Result<File> {
+fn lock(dir: &Path) -> Result<SessionLock> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -274,7 +283,7 @@ fn lock(dir: &Path) -> Result<File> {
     let file = options.open(dir.join(".lock"))?;
     file.try_lock_exclusive()
         .context("This session is already open in another yutou process")?;
-    Ok(file)
+    Ok(SessionLock(file))
 }
 
 pub fn validate(messages: &[Message]) -> Result<BTreeMap<String, String>> {
@@ -405,6 +414,26 @@ pub fn ensure_workdir(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_a_session_releases_its_lock_even_with_an_inherited_descriptor() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::default();
+        let session = Session::create(temp.path(), temp.path(), &cfg).unwrap();
+        let id = session.meta.id.clone();
+        // dup and fork share the open file description that owns the flock lock.
+        let inherited = session._lock.0.try_clone().unwrap();
+        assert!(Session::open(temp.path(), &id, temp.path()).is_err());
+        drop(session);
+
+        let resumed = Session::open(temp.path(), &id, temp.path()).unwrap();
+        assert!(Session::open(temp.path(), &id, temp.path()).is_err());
+        drop(inherited);
+        assert!(Session::open(temp.path(), &id, temp.path()).is_err());
+        drop(resumed);
+        Session::open(temp.path(), &id, temp.path()).unwrap();
+    }
 
     #[test]
     fn instruction_summary_lists_only_loaded_files_in_prompt_order() {
