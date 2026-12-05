@@ -210,8 +210,11 @@ fn activity_in_input_title_keeps_the_full_conversation_height() {
         .map(|cell| cell.symbol())
         .collect();
     assert!(input.replace(' ', "").contains("[图片#1]"));
-    assert_eq!(terminal.backend().buffer().content[13 * 80].fg, ACCENT);
-    assert_eq!(terminal.backend().buffer().content[13 * 80 + 4].fg, SYSTEM);
+    assert_eq!(terminal.backend().buffer().content[13 * 80].fg, MUTED);
+    let border = &terminal.backend().buffer().content[13 * 80];
+    let title = &terminal.backend().buffer().content[13 * 80 + 4];
+    assert_eq!(title.fg, border.fg);
+    assert_eq!(title.modifier, border.modifier);
     assert!(
         terminal.backend().buffer().content[15 * 80..16 * 80]
             .iter()
@@ -564,7 +567,10 @@ fn restored_images_and_role_colors_match_live_messages() {
     use crate::provider::{Image, Message};
     use ratatui::backend::TestBackend;
     let messages = vec![
-        Message::user("# 用户 **正文** `代码`", vec![Image::png(b"test")]),
+        Message::user(
+            "用户普通正文\n\n# 用户 **正文** `代码`",
+            vec![Image::png(b"test")],
+        ),
         Message::text("assistant", "模型普通正文\n\n# 模型 **正文** `代码`"),
         Message::tool("orphan", "工具输出".into()),
     ];
@@ -577,13 +583,21 @@ fn restored_images_and_role_colors_match_live_messages() {
         std::path::Path::new("/tmp"),
     );
     draw(&mut terminal, &mut ui, &footer).unwrap();
-    assert_eq!(ui.entries[0].color, USER);
+    assert_eq!(ui.entries[0].color, TEXT);
     assert!(
         ui.entries[0]
             .rendered
             .iter()
             .flat_map(|line| &line.spans)
-            .all(|span| span.style.fg == Some(USER))
+            .any(|span| span.content.contains("用户")
+                && span.style.fg == Some(Color::Rgb(189, 147, 249)))
+    );
+    assert!(
+        ui.entries[0]
+            .rendered
+            .iter()
+            .flat_map(|line| &line.spans)
+            .any(|span| span.content.contains("用户普通正文") && span.style.fg == Some(TEXT))
     );
     assert_eq!(ui.entries[1].color, TEXT);
     assert!(
@@ -610,7 +624,7 @@ fn restored_images_and_role_colors_match_live_messages() {
             .buffer()
             .content
             .iter()
-            .any(|cell| cell.symbol() == "输" && cell.fg == USER)
+            .any(|cell| cell.symbol() == "输" && cell.fg == TEXT)
     );
     ui.editor.key(KeyCode::End.into());
     ui.editor.key(KeyCode::Backspace.into());
@@ -644,7 +658,7 @@ fn user_background_covers_wrapped_markdown_and_stays_correct_when_scrolling() {
             Ui::new(std::slice::from_ref(&message), Usage::default())
         } else {
             let mut ui = Ui::new(&[], Usage::default());
-            ui.push(Content::User, USER, message.display_text());
+            ui.push(Content::User, TEXT, message.display_text());
             ui
         };
         ui.push(Content::Markdown, TEXT, "模型回复".into());

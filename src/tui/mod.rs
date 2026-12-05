@@ -49,9 +49,17 @@ pub(crate) const BACKGROUND: Color = Color::Rgb(15, 17, 23);
 pub(crate) const TEXT: Color = Color::Rgb(240, 244, 248);
 pub(crate) const ACCENT: Color = Color::Rgb(0, 255, 255);
 const USER: Color = Color::Rgb(241, 250, 140);
-const USER_BG: Color = Color::Rgb(25, 43, 68);
+// Codex CLI shades submitted prompts by mixing 16% white into the dark background.
+const USER_BG: Color = match BACKGROUND {
+    Color::Rgb(r, g, b) => Color::Rgb(
+        ((r as u16 * 84 + 255 * 16 + 50) / 100) as u8,
+        ((g as u16 * 84 + 255 * 16 + 50) / 100) as u8,
+        ((b as u16 * 84 + 255 * 16 + 50) / 100) as u8,
+    ),
+    _ => panic!("BACKGROUND must be an RGB color"),
+};
 pub(crate) const SYSTEM: Color = Color::Rgb(139, 233, 253);
-const TOOL: Color = SYSTEM;
+const TOOL: Color = TEXT;
 const MUTED: Color = Color::Rgb(148, 148, 148);
 pub(crate) const ERROR: Color = SYSTEM;
 
@@ -263,7 +271,7 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
                                 } else {
                                     ui.scroll_back = 0;
                                     let message = Message::user(task, images);
-                                    ui.push(Content::User, USER, message.display_text());
+                                    ui.push(Content::User, TEXT, message.display_text());
                                     ui.start_task();
                                     cancel = CancellationToken::new();
                                     let tx = tx.clone(); let token = cancel.clone();

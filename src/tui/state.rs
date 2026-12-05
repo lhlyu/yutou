@@ -6,7 +6,7 @@ use ratatui::{
     text::Line,
 };
 
-use super::{TEXT, TOOL, USER, clipboard, dialog::Dialog, editor::Editor, selection::Selection};
+use super::{TEXT, TOOL, clipboard, dialog::Dialog, editor::Editor, selection::Selection};
 use crate::{
     agent::Event,
     provider::{Message, Usage},
@@ -105,7 +105,7 @@ impl Ui {
                     } else {
                         Content::Markdown
                     },
-                    if message.role == "user" { USER } else { TEXT },
+                    TEXT,
                     text,
                 );
             }

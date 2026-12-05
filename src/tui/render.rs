@@ -11,7 +11,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use super::{
-    ACCENT, BACKGROUND, MUTED, SYSTEM, TEXT, USER, USER_BG,
+    BACKGROUND, MUTED, TEXT, USER_BG,
     editor::clean,
     footer::{Footer, shorten},
     markdown,
@@ -184,24 +184,25 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                 ui.status.clone()
             }
         });
+        let border_style = Style::default().fg(MUTED);
         let input_title = Line::from(vec![
-            Span::styled("─── ", Style::default().fg(ACCENT)),
+            Span::styled("─── ", border_style),
             Span::styled(
                 format!(
                     "{} ",
                     shorten(&input_title, areas[1].width.saturating_sub(6) as usize)
                 ),
-                Style::default().fg(SYSTEM),
+                border_style,
             ),
         ]);
         let block = Block::default()
             .borders(Borders::TOP | Borders::BOTTOM)
             .padding(Padding::horizontal(1))
-            .border_style(Style::default().fg(ACCENT))
+            .border_style(border_style)
             .title(input_title);
         frame.render_widget(
             Paragraph::new(input_lines.join("\n"))
-                .style(Style::default().fg(USER))
+                .style(Style::default().fg(TEXT))
                 .block(block)
                 .scroll((input_scroll, 0)),
             areas[1],

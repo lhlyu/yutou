@@ -15,7 +15,7 @@ const LINK: Color = Color::Rgb(139, 233, 253);
 const CODE: Color = Color::Rgb(80, 250, 123);
 
 fn highlight(base: Color, color: Color) -> Color {
-    // Keep system notices and user messages in their own colors.
+    // Keep notices in their own colors; ordinary messages use Markdown highlights.
     if base == TEXT { color } else { base }
 }
 
@@ -697,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn system_and_user_markdown_keep_their_message_colors() {
+    fn non_body_markdown_keeps_its_base_color() {
         let source = "# 标题\n\n**粗体** *斜体* ~~删除~~ `代码` [链接](https://example.test)\n\n> 引用\n\n- [x] 完成\n\n---\n\n```rust\nlet a = 1;\n```\n\n| 表头 |\n| --- |\n| 值 |";
         for color in [crate::tui::USER, crate::tui::SYSTEM] {
             let lines = render(source, 80, color);
