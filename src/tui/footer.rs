@@ -55,20 +55,25 @@ impl Footer {
         }
         self.cfg = cfg.clone();
     }
-    pub async fn poll(&mut self) {
+    pub async fn poll(&mut self) -> bool {
+        let mut changed = false;
         if self
             .branch_task
             .as_ref()
             .is_some_and(|task| task.is_finished())
         {
-            self.branch = self.branch_task.take().unwrap().await.unwrap_or(None);
+            let branch = self.branch_task.take().unwrap().await.unwrap_or(None);
+            changed |= self.branch != branch;
+            self.branch = branch;
         }
         if self
             .model_task
             .as_ref()
             .is_some_and(|task| task.is_finished())
         {
-            self.info = self.model_task.take().unwrap().await.unwrap_or_default();
+            let info = self.model_task.take().unwrap().await.unwrap_or_default();
+            changed |= self.info.context_window != info.context_window;
+            self.info = info;
         }
         if self.branch_task.is_none()
             && self
@@ -94,6 +99,7 @@ impl Footer {
             }));
             self.last_model = Some(Instant::now());
         }
+        changed
     }
     pub fn path_line(&self) -> String {
         let path = std::env::var_os("HOME")

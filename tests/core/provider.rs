@@ -333,3 +333,51 @@ async fn transient_stream_errors_retry_the_request_but_context_errors_do_not() {
     assert!(error.contains("/new"));
     server.request();
 }
+
+#[test]
+fn cli_stdout_contains_only_completed_replies_after_stream_retries() {
+    let partial = "data: {\"choices\":[{\"delta\":{\"content\":\"discard-me\"}}]}\n\n";
+    for recovered in [true, false] {
+        let responses = if recovered {
+            vec![
+                ("text/event-stream", partial.into()),
+                (
+                    "application/json",
+                    chat(&Message::text("assistant", "recovered")).to_string(),
+                ),
+            ]
+        } else {
+            vec![("text/event-stream", partial.into()); 3]
+        };
+        let count = responses.len();
+        let server = Mock::new(responses);
+        let tmp = TempDir::new().unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_yutou"))
+            .args([
+                "--base-url",
+                &server.url,
+                "--model",
+                "fake",
+                "--api",
+                "chat",
+                "--api-key-env",
+                "YUTOU_OFFLINE_TEST_KEY",
+                "--cwd",
+                tmp.path().to_str().unwrap(),
+                "-p",
+                "hello",
+            ])
+            .env("YUTOU_HOME", tmp.path().join("home"))
+            .env_remove("YUTOU_CONFIG")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), recovered);
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            if recovered { "recovered\n" } else { "" }
+        );
+        for _ in 0..count {
+            server.request();
+        }
+    }
+}

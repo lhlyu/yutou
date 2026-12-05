@@ -47,7 +47,7 @@ fn scrolling_is_bounded_and_keeps_input_fixed() {
     draw(&mut terminal, &mut ui, &footer).unwrap();
     let bottom = screen(&terminal);
     assert!(bottom.join("\n").contains("line-199"));
-    ui.scroll_up(u16::MAX);
+    ui.scroll_up(usize::MAX);
     draw(&mut terminal, &mut ui, &footer).unwrap();
     let top = screen(&terminal);
     assert!(top.join("\n").contains("line-000"));
@@ -57,10 +57,10 @@ fn scrolling_is_bounded_and_keeps_input_fixed() {
     assert!(top[14].contains("draft stays here"));
     ui.scroll_up(100);
     assert_eq!(ui.scroll_back, ui.max_scroll);
-    ui.scroll_down(u16::MAX);
+    ui.scroll_down(usize::MAX);
     draw(&mut terminal, &mut ui, &footer).unwrap();
     assert!(screen(&terminal).join("\n").contains("line-199"));
-    ui.scroll_up(u16::MAX);
+    ui.scroll_up(usize::MAX);
     ui.entries.clear();
     draw(&mut terminal, &mut ui, &footer).unwrap();
     assert_eq!(ui.scroll_back, 0);
@@ -403,7 +403,7 @@ fn empty_assistant_replies_do_not_add_gaps_between_tools() {
             }
             ui.apply(Event::AssistantStart);
             draw(&mut terminal, &mut ui, &footer).unwrap();
-            assert_eq!(ui.max_scroll as usize, (count * 2).saturating_sub(13));
+            assert_eq!(ui.max_scroll, (count * 2).saturating_sub(13));
             assert_eq!(ui.tool_hits.len(), count.min(6));
             let positions: Vec<_> = ui.tool_hits.iter().map(|hit| hit.area.y).collect();
             assert_eq!(
@@ -441,7 +441,7 @@ fn empty_assistant_replies_do_not_add_gaps_between_tools() {
                     .collect::<Vec<_>>(),
                 positions
             );
-            ui.scroll_up(u16::MAX);
+            ui.scroll_up(usize::MAX);
             draw(&mut terminal, &mut ui, &footer).unwrap();
             assert_eq!(ui.tool_hits[0].entry, 1);
             assert_eq!(ui.tool_hits[0].area.y, 0);
@@ -673,7 +673,7 @@ fn user_background_covers_wrapped_markdown_and_stays_correct_when_scrolling() {
             for scroll in [0, ui.max_scroll / 2, ui.max_scroll] {
                 ui.scroll_back = scroll;
                 draw(&mut terminal, &mut ui, &footer).unwrap();
-                let first = usize::from(ui.max_scroll - ui.scroll_back);
+                let first = ui.max_scroll - ui.scroll_back;
                 let user_lines = ui.entries[0].rendered.len();
                 for padding in [0, user_lines - 1] {
                     let line = &ui.entries[0].rendered[padding];
@@ -701,7 +701,7 @@ fn user_background_covers_wrapped_markdown_and_stays_correct_when_scrolling() {
                     }
                 }
             }
-            ui.scroll_up(u16::MAX);
+            ui.scroll_up(usize::MAX);
             draw(&mut terminal, &mut ui, &footer).unwrap();
             let visible = terminal.backend().buffer().content[..usize::from(width) * 13]
                 .chunks(usize::from(width))
@@ -808,4 +808,58 @@ fn input_cursor_tracks_wrapped_rows_when_moving_vertically() {
     ui.editor.move_vertical(true, 20);
     draw(&mut terminal, &mut ui, &footer).unwrap();
     assert_eq!(terminal.get_cursor_position().unwrap(), (1, y).into());
+}
+
+#[test]
+fn long_conversations_reach_the_latest_message_and_keep_tool_anchors() {
+    use ratatui::backend::TestBackend;
+    let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
+    let mut ui = Ui::new(&[], Usage::default());
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    ui.push(Content::Startup, TEXT, "old history\n".repeat(70_000));
+    ui.push(
+        Content::Tool,
+        TOOL,
+        "$ latest-command\nlatest-output".into(),
+    );
+    let screen = |terminal: &Terminal<TestBackend>| {
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(80)
+            .map(row_text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert!(screen(&terminal).contains("latest-command"));
+    let area = ui.tool_hits[0].area;
+    ui.toggle_tool(area.x, area.y);
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert_eq!(ui.tool_hits[0].area.y, area.y);
+    ui.scroll_down(usize::MAX);
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert!(screen(&terminal).contains("latest-output"));
+    ui.scroll_up(usize::MAX);
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert_eq!(ui.scroll_back, ui.max_scroll);
+    assert!(!screen(&terminal).contains("latest-command"));
+    terminal.backend_mut().resize(60, 14);
+    ui.scroll_down(usize::MAX);
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert!(
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(60)
+            .map(row_text)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .contains("latest-output")
+    );
 }

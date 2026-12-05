@@ -17,19 +17,25 @@ pub struct Sse {
     bytes: Vec<u8>,
     data: Vec<String>,
     event: String,
+    event_bytes: usize,
 }
 impl Sse {
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>> {
-        self.bytes.extend_from_slice(bytes);
-        ensure!(
-            self.bytes.len() <= 16 * 1024 * 1024,
-            "API event exceeded 16 MB"
-        );
         let mut out = Vec::new();
-        while let Some(end) = self.bytes.iter().position(|b| *b == b'\n') {
-            let line: Vec<u8> = self.bytes.drain(..=end).collect();
-            let line = std::str::from_utf8(&line)?.trim_end_matches(['\r', '\n']);
+        for part in bytes.split_inclusive(|byte| *byte == b'\n') {
+            // Count the whole event, including data already moved out of the line buffer.
+            ensure!(
+                part.len() <= (16 * 1024 * 1024usize).saturating_sub(self.event_bytes),
+                "API event exceeded 16 MB"
+            );
+            self.event_bytes += part.len();
+            self.bytes.extend_from_slice(part);
+            if !part.ends_with(b"\n") {
+                continue;
+            }
+            let line = std::str::from_utf8(&self.bytes)?.trim_end_matches(['\r', '\n']);
             if line.is_empty() {
+                self.event_bytes = 0;
                 if !self.data.is_empty() {
                     let data = self.data.join("\n");
                     out.push(if self.event == "error" {
@@ -52,6 +58,7 @@ impl Sse {
                 self.data
                     .push(data.strip_prefix(' ').unwrap_or(data).into());
             }
+            self.bytes.clear();
         }
         Ok(out)
     }
@@ -250,6 +257,32 @@ impl Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiline_events_cannot_bypass_the_size_limit() {
+        let mut frames = Sse::default();
+        let line = format!("data: {}\n", "x".repeat(1024 * 1024));
+        for _ in 0..15 {
+            assert!(frames.push(line.as_bytes()).unwrap().is_empty());
+        }
+        assert!(frames.push(line.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn event_size_resets_and_fragmented_lines_preserve_utf8() {
+        let mut frames = Sse::default();
+        let event = format!("data: {}\n\n", "x".repeat(1024 * 1024));
+        for _ in 0..17 {
+            assert_eq!(frames.push(event.as_bytes()).unwrap().len(), 1);
+        }
+        // A network chunk can contain many individually valid events exceeding 16 MB in total.
+        assert_eq!(frames.push(event.repeat(17).as_bytes()).unwrap().len(), 17);
+        let mut received = Vec::new();
+        for byte in "data: 中文\r\ndata: next\r\n\r\n".as_bytes() {
+            received.extend(frames.push(&[*byte]).unwrap());
+        }
+        assert_eq!(received, ["中文\nnext"]);
+    }
 
     #[test]
     fn all_protocols_report_reasoning_and_tool_generation_before_completion() {

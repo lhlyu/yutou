@@ -51,8 +51,8 @@ pub(super) struct Activity {
 pub(super) struct Ui {
     pub entries: Vec<Entry>,
     pub editor: Editor,
-    pub scroll_back: u16,
-    pub max_scroll: u16,
+    pub scroll_back: usize,
+    pub max_scroll: usize,
     pub assistant: Option<usize>,
     pub tool: Option<usize>,
     pub status: String,
@@ -266,11 +266,11 @@ impl Ui {
             self.scroll_anchor = Some((hit.entry, hit.offset));
         }
     }
-    pub fn scroll_up(&mut self, amount: u16) {
+    pub fn scroll_up(&mut self, amount: usize) {
         self.selection.clear();
         self.scroll_back = self.scroll_back.saturating_add(amount).min(self.max_scroll);
     }
-    pub fn scroll_down(&mut self, amount: u16) {
+    pub fn scroll_down(&mut self, amount: usize) {
         self.selection.clear();
         self.scroll_back = self.scroll_back.saturating_sub(amount);
     }

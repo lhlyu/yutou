@@ -118,9 +118,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
             }
         }
         let total: usize = ui.entries.iter().map(|entry| entry.height()).sum();
-        let end = total
-            .saturating_sub(content_area.height as usize)
-            .min(u16::MAX as usize) as u16;
+        let end = total.saturating_sub(content_area.height as usize);
         ui.max_scroll = end;
         ui.scroll_back = ui.scroll_back.min(end);
         if let Some((index, offset)) = ui.scroll_anchor.take() {
@@ -130,12 +128,22 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                 .take(index)
                 .map(|entry| entry.height())
                 .sum();
-            let start = (top as isize - offset).clamp(0, end as isize) as u16;
+            let start = (top as isize - offset).clamp(0, end as isize) as usize;
             ui.scroll_back = end - start;
         }
-        let start = end.saturating_sub(ui.scroll_back) as usize;
+        let start = end.saturating_sub(ui.scroll_back);
         let mut top = 0;
+        let mut lines = Vec::with_capacity(content_area.height as usize);
+        let viewport_end = start + content_area.height as usize;
         for (index, entry) in ui.entries.iter().enumerate() {
+            let bottom = top + entry.height();
+            if bottom <= start {
+                top = bottom;
+                continue;
+            }
+            if top >= viewport_end {
+                break;
+            }
             if matches!(entry.content, Content::Tool) {
                 let first = top.max(start);
                 let last = (top + 1).min(start + content_area.height as usize);
@@ -152,26 +160,22 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                     });
                 }
             }
-            top += entry.height();
-        }
-        let lines: Vec<_> = ui
-            .entries
-            .iter()
-            .flat_map(|entry| {
+            lines.extend(
                 entry
                     .rendered
                     .iter()
                     .chain(std::iter::once(&EMPTY_LINE))
                     .take(entry.height())
-            })
-            .skip(end.saturating_sub(ui.scroll_back) as usize)
-            .take(content_area.height as usize)
-            .cloned()
-            .map(|mut line| {
-                line.spans.insert(0, ratatui::text::Span::raw(" "));
-                line
-            })
-            .collect();
+                    .skip(start.saturating_sub(top))
+                    .take(viewport_end - top.max(start))
+                    .cloned()
+                    .map(|mut line| {
+                        line.spans.insert(0, Span::raw(" "));
+                        line
+                    }),
+            );
+            top = bottom;
+        }
         let lines = ui.selection.viewport(content_area, lines);
         frame.render_widget(Paragraph::new(lines), content_area);
         ui.selection.highlight(frame.buffer_mut());

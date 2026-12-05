@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Read, Write},
+    io::{self, Read},
     process::ExitCode,
 };
 
@@ -73,13 +73,10 @@ async fn run() -> Result<()> {
         let mut last_status = String::new();
         while let Some(event) = rx.recv().await {
             match event {
-                Event::Text(text) => {
-                    print!("{}", tui::clean(&text));
-                    let _ = io::stdout().flush();
-                }
-                Event::AssistantEnd(_) => {
+                // Only committed replies belong on stdout: a failed stream can be retried.
+                Event::AssistantEnd(text) => {
                     last_status.clear();
-                    println!();
+                    println!("{}", tui::clean(&text));
                 }
                 Event::ToolStart(command) => eprintln!("$ {}", tui::clean(&command)),
                 Event::ToolEnd(output) => {

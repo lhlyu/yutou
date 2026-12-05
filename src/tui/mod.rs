@@ -122,8 +122,10 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
     let mut tick = tokio::time::interval(Duration::from_millis(33));
     let mut quitting = false;
     let mut last_draw: Option<Instant> = None;
+    let mut redraw = true;
     loop {
         if paste_worker.as_ref().is_some_and(|task| task.is_finished()) {
+            redraw = true;
             match paste_worker.take().unwrap().await {
                 Ok(Ok(paste)) => ui.paste(paste),
                 Ok(Err(err)) => ui.status = format!("粘贴失败：{err:#}"),
@@ -131,6 +133,7 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
             }
         }
         if worker.as_ref().is_some_and(|task| task.is_finished()) {
+            redraw = true;
             let (agent, result) = worker
                 .take()
                 .unwrap()
@@ -151,15 +154,22 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
         if let Some(agent) = &idle {
             footer.sync(&agent.cfg, &agent.session.meta.cwd);
         }
-        footer.poll().await;
-        if last_draw.is_none_or(|time| time.elapsed() >= Duration::from_millis(16)) {
+        redraw |= footer.poll().await;
+        redraw |= ui.activity.is_some()
+            && last_draw.is_some_and(|time| time.elapsed() >= Duration::from_millis(100));
+        if redraw && last_draw.is_none_or(|time| time.elapsed() >= Duration::from_millis(16)) {
             draw(&mut terminal, &mut ui, &footer)?;
             last_draw = Some(Instant::now());
+            redraw = false;
         }
         tokio::select! {
-            Some(event) = rx.recv() => ui.apply(event),
+            Some(event) = rx.recv() => {
+                ui.apply(event);
+                redraw = true;
+            },
             _ = tick.tick() => {},
             event = input.next() => {
+                redraw = true;
                 match event.context("Terminal input closed")?? {
                     Input::Mouse(mouse) => match mouse.kind {
                         MouseEventKind::Down(MouseButton::Left) if ui.dialog.is_none() => {
