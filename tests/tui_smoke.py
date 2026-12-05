@@ -126,7 +126,8 @@ def main():
                                            '芋头 yutou v', '/help 指令', 'Alt-Enter 换行']),
                  'startup help and loaded AGENTS.md files shown before the first message')
             assert not Handler.requests, 'startup instructions triggered a model request'
-            assert b'48;2;15;17;23' in output, 'dark background was not rendered'
+            assert b'\x1b[49m' in output, 'terminal default background was not rendered'
+            assert b'48;2;15;17;23' not in output, 'fixed dark background was rendered'
             assert b'38;2;139;233;253' in output, 'system text was not rendered in cyan'
             wait(lambda: b'38;2;0;255;255' in output, 'cyan input border rendered')
             assert b'\x1b[?1000h' in output and b'\x1b[?1006h' in output, 'mouse capture was not enabled'

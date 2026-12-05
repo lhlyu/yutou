@@ -705,6 +705,9 @@ fn user_background_covers_wrapped_markdown_and_stays_correct_when_scrolling() {
                             is_user,
                             "restored {restored}, width {width}, scroll {scroll}, row {row}, column {column}"
                         );
+                        if !is_user && column == cells.len() - 1 {
+                            assert_eq!(cell.bg, Color::Reset);
+                        }
                         column += unicode_width::UnicodeWidthStr::width(cell.symbol()).max(1);
                     }
                 }
