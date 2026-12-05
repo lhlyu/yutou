@@ -8,7 +8,6 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Padding, Paragraph},
 };
-use unicode_width::UnicodeWidthStr;
 
 use super::{
     BACKGROUND, MUTED, TEXT, USER_BG,
@@ -42,7 +41,8 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
             return;
         }
         let width = area.width.saturating_sub(4).max(1) as usize;
-        let input_lines = ui.editor.wrapped(width, false);
+        let input_layout = ui.editor.layout(width);
+        let input_lines = &input_layout.lines;
         let activity = ui.activity_line(Instant::now());
         let input_height = input_lines
             .len()
@@ -63,6 +63,8 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                     Content::User | Content::Markdown => {
                         let mut lines = markdown::render(&entry.text, content_width, entry.color);
                         if matches!(entry.content, Content::User) {
+                            lines.insert(0, Line::default());
+                            lines.push(Line::default());
                             for line in &mut lines {
                                 line.style = line.style.bg(USER_BG);
                                 for span in &mut line.spans {
@@ -172,9 +174,9 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         let lines = ui.selection.viewport(content_area, lines);
         frame.render_widget(Paragraph::new(lines), content_area);
         ui.selection.highlight(frame.buffer_mut());
-        let before_lines = ui.editor.wrapped(width, true);
-        let row = before_lines.len().saturating_sub(1).min(u16::MAX as usize) as u16;
-        let column = before_lines.last().map_or(0, |s| s.width()) as u16;
+        let (row, column) = input_layout.cursor(ui.editor.cursor);
+        let row = row.min(u16::MAX as usize) as u16;
+        let column = column.min(u16::MAX as usize) as u16;
         let input_scroll = row.saturating_sub(areas[1].height.saturating_sub(3));
         let input_title = activity.unwrap_or_else(|| {
             let images = ui.editor.image_count();

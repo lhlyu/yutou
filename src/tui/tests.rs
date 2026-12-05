@@ -1,6 +1,5 @@
 use super::*;
 use super::{
-    editor::wrap,
     render::draw,
     state::{Content, Ui},
 };
@@ -257,12 +256,16 @@ fn input_title_tracks_images_after_deletion_and_clearing() {
     draw(&mut terminal, &mut ui, &footer).unwrap();
     assert!(title(&terminal).contains("Ready"));
     assert!(!title(&terminal).contains("图片"));
-    for key in [
-        crossterm::event::KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
-        crossterm::event::KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
-    ] {
+    for selected in [false, true] {
         ui.paste(clipboard::Paste::Image(Image::png(b"clear")));
-        ui.editor.key(key);
+        if selected {
+            ui.editor.selected = true;
+        } else {
+            ui.editor.key(crossterm::event::KeyEvent::new(
+                KeyCode::Char('u'),
+                KeyModifiers::CONTROL,
+            ));
+        }
         ui.editor.insert("replacement");
         draw(&mut terminal, &mut ui, &footer).unwrap();
         assert!(title(&terminal).contains("Ready"));
@@ -672,6 +675,11 @@ fn user_background_covers_wrapped_markdown_and_stays_correct_when_scrolling() {
                 draw(&mut terminal, &mut ui, &footer).unwrap();
                 let first = usize::from(ui.max_scroll - ui.scroll_back);
                 let user_lines = ui.entries[0].rendered.len();
+                for padding in [0, user_lines - 1] {
+                    let line = &ui.entries[0].rendered[padding];
+                    assert_eq!(line.width(), usize::from(width) - 1);
+                    assert!(line.spans.iter().all(|span| span.content.trim().is_empty()));
+                }
                 for (row, cells) in terminal
                     .backend()
                     .buffer()
@@ -699,14 +707,15 @@ fn user_background_covers_wrapped_markdown_and_stays_correct_when_scrolling() {
                 .chunks(usize::from(width))
                 .map(row_text)
                 .collect::<Vec<_>>();
-            assert!(visible[0].starts_with(" 用户内容"));
-            ui.selection.begin(1, 0);
-            assert_eq!(ui.selection.release(8, 0).as_deref(), Some("用户内容"));
+            assert!(visible[0].trim().is_empty());
+            assert!(visible[1].starts_with(" 用户内容"));
+            ui.selection.begin(1, 1);
+            assert_eq!(ui.selection.release(8, 1).as_deref(), Some("用户内容"));
             draw(&mut terminal, &mut ui, &footer).unwrap();
-            assert_ne!(terminal.backend().buffer()[(1, 0)].bg, USER_BG);
+            assert_ne!(terminal.backend().buffer()[(1, 1)].bg, USER_BG);
             ui.selection.clear();
             draw(&mut terminal, &mut ui, &footer).unwrap();
-            assert_eq!(terminal.backend().buffer()[(1, 0)].bg, USER_BG);
+            assert_eq!(terminal.backend().buffer()[(1, 1)].bg, USER_BG);
         }
     }
 }
@@ -774,5 +783,29 @@ fn unicode_editing_and_paste_cannot_inject_terminal_controls() {
     ));
     assert_eq!(ui.editor.text, "你🦀");
     assert_eq!(clean("a\x1b[2J\x07\t中\n"), "a[2J    中\n");
-    assert_eq!(wrap("你好ab", 4), vec!["你好", "ab"]);
+    let mut editor = editor::Editor::default();
+    editor.insert("你好ab");
+    assert_eq!(editor.layout(4).lines, vec!["你好", "ab"]);
+}
+
+#[test]
+fn input_cursor_tracks_wrapped_rows_when_moving_vertically() {
+    use ratatui::backend::TestBackend;
+    let mut terminal = Terminal::new(TestBackend::new(24, 18)).unwrap();
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    let mut ui = Ui::new(&[], Usage::default());
+    ui.editor.insert(&"a".repeat(40));
+    ui.editor.cursor = 20;
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    let (x, y) = terminal.get_cursor_position().unwrap().into();
+    assert_eq!(x, 1);
+    ui.editor.move_vertical(false, 20);
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert_eq!(terminal.get_cursor_position().unwrap(), (1, y - 1).into());
+    ui.editor.move_vertical(true, 20);
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert_eq!(terminal.get_cursor_position().unwrap(), (1, y).into());
 }

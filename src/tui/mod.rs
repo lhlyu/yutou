@@ -281,6 +281,10 @@ pub async fn run(agent: Agent, home: std::path::PathBuf) -> Result<()> {
                                     }));
                                 }
                             }
+                            KeyCode::Up | KeyCode::Down => ui.editor.move_vertical(
+                                key.code == KeyCode::Down,
+                                terminal.size()?.width.saturating_sub(4).max(1) as usize,
+                            ),
                             KeyCode::Tab => ui.editor.insert("    "),
                             _ => ui.editor.key(key),
                         }
