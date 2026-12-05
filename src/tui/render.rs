@@ -11,7 +11,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use super::{
-    ACCENT, BACKGROUND, MUTED, SYSTEM, TEXT, USER,
+    ACCENT, BACKGROUND, MUTED, SYSTEM, TEXT, USER, USER_BG,
     editor::clean,
     footer::{Footer, shorten},
     markdown,
@@ -60,7 +60,23 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
         for entry in &mut ui.entries {
             if entry.dirty || entry.render_width != content_width {
                 entry.rendered = match entry.content {
-                    Content::Markdown => markdown::render(&entry.text, content_width, entry.color),
+                    Content::User | Content::Markdown => {
+                        let mut lines = markdown::render(&entry.text, content_width, entry.color);
+                        if matches!(entry.content, Content::User) {
+                            for line in &mut lines {
+                                line.style = line.style.bg(USER_BG);
+                                for span in &mut line.spans {
+                                    span.style = span.style.bg(USER_BG);
+                                }
+                                // Include the right margin; the viewport adds the left margin.
+                                line.spans.push(Span::styled(
+                                    " ".repeat(content_width + 1 - line.width()),
+                                    Style::default().fg(entry.color).bg(USER_BG),
+                                ));
+                            }
+                        }
+                        lines
+                    }
                     Content::Tool => {
                         let text = clean(&entry.text);
                         let label = format!(

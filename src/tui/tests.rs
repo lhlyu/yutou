@@ -625,6 +625,79 @@ fn restored_images_and_role_colors_match_live_messages() {
 }
 
 #[test]
+fn user_background_covers_wrapped_markdown_and_stays_correct_when_scrolling() {
+    use crate::provider::{Image, Message};
+    use ratatui::backend::TestBackend;
+
+    let message = Message::user(
+        "# 用户内容\n\n这是一段需要自动换行的长消息，包含中文和 emoji 🦀。\n\n\
+         ```rust\nlet value = 42;\n```\n\n\
+         | 列一 | 列二 |\n| --- | --- |\n| 内容 | 内容 |\n\n最后一段。",
+        vec![Image::png(b"image")],
+    );
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    for restored in [false, true] {
+        let mut ui = if restored {
+            Ui::new(std::slice::from_ref(&message), Usage::default())
+        } else {
+            let mut ui = Ui::new(&[], Usage::default());
+            ui.push(Content::User, USER, message.display_text());
+            ui
+        };
+        ui.push(Content::Markdown, TEXT, "模型回复".into());
+        ui.push(Content::Tool, TOOL, "$ echo output\noutput".into());
+        let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
+        for width in [80, 24, 40] {
+            terminal.backend_mut().resize(width, 18);
+            draw(&mut terminal, &mut ui, &footer).unwrap();
+            for scroll in [0, ui.max_scroll / 2, ui.max_scroll] {
+                ui.scroll_back = scroll;
+                draw(&mut terminal, &mut ui, &footer).unwrap();
+                let first = usize::from(ui.max_scroll - ui.scroll_back);
+                let user_lines = ui.entries[0].rendered.len();
+                for (row, cells) in terminal
+                    .backend()
+                    .buffer()
+                    .content
+                    .chunks(usize::from(width))
+                    .take(13)
+                    .enumerate()
+                {
+                    let is_user = first + row < user_lines;
+                    let mut column = 0;
+                    while column < cells.len() {
+                        let cell = &cells[column];
+                        assert_eq!(
+                            cell.bg == USER_BG,
+                            is_user,
+                            "restored {restored}, width {width}, scroll {scroll}, row {row}, column {column}"
+                        );
+                        column += unicode_width::UnicodeWidthStr::width(cell.symbol()).max(1);
+                    }
+                }
+            }
+            ui.scroll_up(u16::MAX);
+            draw(&mut terminal, &mut ui, &footer).unwrap();
+            let visible = terminal.backend().buffer().content[..usize::from(width) * 13]
+                .chunks(usize::from(width))
+                .map(row_text)
+                .collect::<Vec<_>>();
+            assert!(visible[0].starts_with(" 用户内容"));
+            ui.selection.begin(1, 0);
+            assert_eq!(ui.selection.release(8, 0).as_deref(), Some("用户内容"));
+            draw(&mut terminal, &mut ui, &footer).unwrap();
+            assert_ne!(terminal.backend().buffer()[(1, 0)].bg, USER_BG);
+            ui.selection.clear();
+            draw(&mut terminal, &mut ui, &footer).unwrap();
+            assert_eq!(terminal.backend().buffer()[(1, 0)].bg, USER_BG);
+        }
+    }
+}
+
+#[test]
 fn large_pastes_stay_compact_in_the_input_and_expand_for_submission() {
     use ratatui::backend::TestBackend;
     let content = (0..80)

@@ -14,6 +14,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub(super) enum Content {
+    User,
     Markdown,
     Tool,
 }
@@ -99,7 +100,11 @@ impl Ui {
             let text = message.display_text();
             if !text.is_empty() {
                 ui.push(
-                    Content::Markdown,
+                    if message.role == "user" {
+                        Content::User
+                    } else {
+                        Content::Markdown
+                    },
                     if message.role == "user" { USER } else { TEXT },
                     text,
                 );
