@@ -83,10 +83,9 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                     Content::Tool => {
                         let text = clean(&entry.text);
                         let label = format!(
-                            "{} {} lines · {}",
+                            "{} 工具 · bash · {} 行",
                             if entry.expanded { "▾" } else { "▸" },
                             text.lines().count().max(1),
-                            if entry.expanded { "折叠" } else { "展开" }
                         );
                         let label = if entry.expanded {
                             label
@@ -95,7 +94,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                         };
                         let mut summary = Line::from(Span::styled(
                             shorten(&label, content_width),
-                            Style::default().fg(entry.color),
+                            Style::default().fg(MUTED),
                         ));
                         if !entry.expanded {
                             summary.spans.push(Span::styled(

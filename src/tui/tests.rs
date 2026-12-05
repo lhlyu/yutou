@@ -471,16 +471,16 @@ fn tool_cards_collapse_expand_and_restore_as_one_record() {
             .buffer()
             .content
             .chunks(80)
-            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .map(row_text)
             .collect::<Vec<_>>()
             .join("\n")
     };
-    assert!(text(&terminal).contains("6 lines"));
+    assert!(text(&terminal).contains("▸ 工具 · bash · 6 行"));
     assert!(text(&terminal).contains("$ echo test"));
     assert!(!text(&terminal).contains("first"));
     assert!(!text(&terminal).contains("second"));
     assert_eq!(ui.entries[0].rendered.len(), 1);
-    assert_eq!(ui.entries[0].rendered[0].spans[0].style.fg, Some(TOOL));
+    assert_eq!(ui.entries[0].rendered[0].spans[0].style.fg, Some(MUTED));
     assert_eq!(ui.entries[0].rendered[0].spans[1].style.fg, Some(MUTED));
     let area = ui.tool_hits[0].area;
     assert_eq!(area.height, 1);
@@ -488,9 +488,9 @@ fn tool_cards_collapse_expand_and_restore_as_one_record() {
     draw(&mut terminal, &mut ui, &footer).unwrap();
     assert!(text(&terminal).contains("first"));
     assert!(text(&terminal).contains("second"));
-    assert!(text(&terminal).contains("▾ 6 lines"));
+    assert!(text(&terminal).contains("▾ 工具 · bash · 6 行"));
     assert_eq!(ui.entries[0].rendered.len(), 7);
-    assert_eq!(ui.entries[0].rendered[0].spans[0].style.fg, Some(TOOL));
+    assert_eq!(ui.entries[0].rendered[0].spans[0].style.fg, Some(MUTED));
     assert!(
         ui.entries[0]
             .rendered
@@ -507,7 +507,7 @@ fn tool_cards_collapse_expand_and_restore_as_one_record() {
     assert_eq!(ui.entries[0].rendered.len(), 1);
     let call = serde_json::from_value(serde_json::json!({"role":"assistant", "content":null,
         "tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"echo test\"}"}}]})).unwrap();
-    let restored = Ui::new(
+    let mut restored = Ui::new(
         &[
             call,
             crate::provider::Message::tool("c1", "first\nsecond".into()),
@@ -521,6 +521,14 @@ fn tool_cards_collapse_expand_and_restore_as_one_record() {
             .contains("$ echo test\nfirst\nsecond")
     );
     assert!(!restored.entries[0].expanded);
+    draw(&mut terminal, &mut restored, &footer).unwrap();
+    assert!(text(&terminal).contains("▸ 工具 · bash · 3 行 · $ echo test"));
+    assert!(
+        restored.entries[0].rendered[0]
+            .spans
+            .iter()
+            .all(|span| span.style.fg == Some(MUTED))
+    );
 }
 
 #[test]
@@ -548,7 +556,7 @@ fn long_tool_previews_stay_on_one_line_without_losing_the_expanded_content() {
         draw(&mut terminal, &mut ui, &footer).unwrap();
         assert_eq!(ui.entries[0].rendered.len(), 1);
         let preview = ui.entries[0].rendered[0].to_string();
-        assert!(preview.starts_with("▸ 4 lines"));
+        assert!(preview.starts_with("▸ 工具 · bash · 4 行"));
         assert!(preview.ends_with('…'));
         assert!(preview.width() <= usize::from(width) - 2);
         let area = ui.tool_hits[0].area;
@@ -618,7 +626,7 @@ fn restored_images_and_role_colors_match_live_messages() {
             .any(|span| span.content == "正文" && span.style.fg == Some(Color::Rgb(255, 121, 198)))
     );
     assert_eq!(ui.entries[2].color, TOOL);
-    assert_eq!(ui.entries[2].rendered[0].spans[0].style.fg, Some(TOOL));
+    assert_eq!(ui.entries[2].rendered[0].spans[0].style.fg, Some(MUTED));
     assert_eq!(ui.entries[2].rendered[0].spans[1].style.fg, Some(MUTED));
     assert!(ui.entries[0].text.contains("[图片 × 1]"));
     assert!(

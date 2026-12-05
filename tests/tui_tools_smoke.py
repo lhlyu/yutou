@@ -40,7 +40,7 @@ def main():
 
         def click_summary():
             lines = screen()
-            row = next(i + 1 for i, line in enumerate(lines) if '82 lines' in line)
+            row = next(i + 1 for i, line in enumerate(lines) if '工具 · bash · 82 行' in line)
             terminal.send(f'\x1b[<0;3;{row}M\x1b[<0;3;{row}m')
 
         try:
@@ -53,7 +53,7 @@ def main():
             assert not clipboard.exists(), 'empty copy changed the clipboard'
             assert not Handler.requests, 'copy or help triggered a model request'
             terminal.send('scroll\r')
-            terminal.wait(lambda: any('82 lines' in line for line in screen()), 'collapsed tool record')
+            terminal.wait(lambda: any('工具 · bash · 82 行' in line for line in screen()), 'collapsed tool record')
             transcript = next((root / 'home/sessions').glob('*/transcript.json'))
             terminal.wait(lambda: json.loads(transcript.read_text())[-1].get('content') == CopyHandler.final_text,
                           'final assistant reply saved')
@@ -61,7 +61,7 @@ def main():
                           'final reply drawn before reading mouse coordinates')
             assert not any('scroll-line-001' in line for line in screen())
             assert not any('scroll-line-002' in line for line in screen())
-            assert sum('82 lines' in line for line in screen()) == 1
+            assert sum('工具 · bash · 82 行' in line for line in screen()) == 1
             click_summary()
             terminal.wait(lambda: any('scroll-line-002' in line for line in screen()), 'mouse expansion')
             lines = screen()
@@ -78,14 +78,14 @@ def main():
             assert clipboard.read_text() == 'scroll-line-001'
             assert len(Handler.requests) == requests
             history = transcript.read_text()
-            summary_row = next(i for i, line in enumerate(screen()) if '82 lines' in line)
+            summary_row = next(i for i, line in enumerate(screen()) if '工具 · bash · 82 行' in line)
             clipboard.write_text('copy-command-sentinel')
             terminal.send('/copy\r')
             terminal.wait(lambda: clipboard.read_text() == CopyHandler.final_text,
                           'copy preserves the full Markdown reply')
             terminal.wait(lambda: any('已复制最后一条模型回复' in line for line in screen()),
                           'copy success shown in the input title')
-            assert next(i for i, line in enumerate(screen()) if '82 lines' in line) == summary_row, 'copy moved the viewport'
+            assert next(i for i, line in enumerate(screen()) if '工具 · bash · 82 行' in line) == summary_row, 'copy moved the viewport'
             assert transcript.read_text() == history, 'copy changed model history'
             assert len(Handler.requests) == requests, 'copy triggered a model request'
             terminal.send('\x1b')

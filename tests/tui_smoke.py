@@ -176,11 +176,11 @@ def main():
             wait(lambda: any('scroll-line-080' in (m.get('content') or '')
                              for m in json.loads(transcript.read_text()))
                  and json.loads(transcript.read_text())[-1].get('content') == Handler.final_text, 'long history')
-            wait(lambda: any('82 lines' in line for line in Screen(110, 28).parse(output))
+            wait(lambda: any('工具 · bash · 82 行' in line for line in Screen(110, 28).parse(output))
                  and any(Handler.final_text in line for line in Screen(110, 28).parse(output)),
                  'final reply drawn before reading mouse coordinates')
             screen = Screen(110, 28).parse(output)
-            row = next(i + 1 for i, line in enumerate(screen) if '82 lines' in line)
+            row = next(i + 1 for i, line in enumerate(screen) if '工具 · bash · 82 行' in line)
             os.write(master, f'\x1b[<0;3;{row}M\x1b[<0;3;{row}m'.encode())
             wait(lambda: '▾'.encode() in output, 'tool record expanded by click')
             for _ in range(35):
