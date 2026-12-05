@@ -4,7 +4,8 @@ use ratatui::{
     style::{Color, Style},
     text::Line,
 };
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Default)]
 pub(super) struct Selection {
@@ -88,10 +89,15 @@ impl Selection {
             let mut column = 0;
             let mut text = String::new();
             if let Some(line) = line {
-                for ch in line.spans.iter().flat_map(|span| span.content.chars()) {
-                    let width = ch.width().unwrap_or(0);
+                let content = line
+                    .spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>();
+                for grapheme in content.graphemes(true) {
+                    let width = grapheme.width();
                     if column + width > from && column < to {
-                        text.push(ch);
+                        text.push_str(grapheme);
                     }
                     column += width;
                 }
@@ -130,6 +136,29 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn copying_graphemes_across_spans_keeps_accents_emoji_and_following_columns() {
+        use ratatui::text::Span;
+        let mut selection = Selection::default();
+        let area = Rect::new(0, 0, 30, 2);
+        selection.viewport(
+            area,
+            vec![Line::from(vec![
+                Span::raw("e"),
+                Span::raw("\u{301} 👩"),
+                Span::raw("‍💻 🇨🇳 end"),
+            ])],
+        );
+        selection.begin(0, 0);
+        assert_eq!(selection.release(1, 0).as_deref(), Some("e\u{301}"));
+        selection.begin(2, 0);
+        assert_eq!(selection.release(3, 0).as_deref(), Some("👩‍💻"));
+        selection.begin(5, 0);
+        assert_eq!(selection.release(6, 0).as_deref(), Some("🇨🇳"));
+        selection.begin(8, 0);
+        assert_eq!(selection.release(10, 0).as_deref(), Some("end"));
+    }
+
     #[test]
     fn unicode_drag_selection_is_stable_during_streaming_and_works_backwards() {
         let mut selection = Selection::default();

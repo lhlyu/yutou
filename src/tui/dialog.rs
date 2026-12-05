@@ -1,15 +1,16 @@
 use anyhow::Result;
 use clap::ValueEnum;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 
-use super::editor::Editor;
+use super::{editor::Editor, footer::shorten};
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
 };
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
@@ -112,6 +113,7 @@ impl Dialog {
         }
     }
     pub fn paste(&mut self, text: &str) {
+        self.error.clear();
         if let Kind::Form {
             fields, selected, ..
         } = &mut self.kind
@@ -121,6 +123,9 @@ impl Dialog {
         }
     }
     pub fn key(&mut self, key: KeyEvent) -> Result<Option<Action>> {
+        if key.code == KeyCode::Enter && key.kind != KeyEventKind::Press {
+            return Ok(None);
+        }
         self.error.clear();
         match &mut self.kind {
             Kind::Form {
@@ -140,6 +145,8 @@ impl Dialog {
                     if !*settings {
                         let model = fields[0].editor.text.trim();
                         if model.is_empty() {
+                            *selected = 0;
+                            fields[0].editor.selected = true;
                             self.error = "请选择或输入模型".into();
                             return Ok(None);
                         }
@@ -150,16 +157,27 @@ impl Dialog {
                     }
                     let model = fields[2].editor.text.trim();
                     if model.is_empty() {
+                        *selected = 2;
+                        fields[2].editor.selected = true;
                         self.error = "模型不能为空".into();
                         return Ok(None);
                     }
                     let base_url = fields[0].editor.text.trim();
                     if base_url.is_empty() {
+                        *selected = 0;
+                        fields[0].editor.selected = true;
                         self.error = "网关地址不能为空".into();
                         return Ok(None);
                     }
-                    let api = Api::from_str(fields[3].editor.text.trim(), true)
-                        .map_err(anyhow::Error::msg)?;
+                    let api = match Api::from_str(fields[3].editor.text.trim(), true) {
+                        Ok(api) => api,
+                        Err(_) => {
+                            *selected = 3;
+                            fields[3].editor.selected = true;
+                            self.error = "协议仅支持 chat / responses / anthropic".into();
+                            return Ok(None);
+                        }
+                    };
                     return Ok(Some(Action::Settings {
                         base_url: base_url.into(),
                         key: fields[1].editor.text.trim().into(),
@@ -191,10 +209,12 @@ impl Dialog {
         let height = match &self.kind {
             Kind::Form { settings: true, .. } => 12,
             Kind::Form { .. } => 8,
-            Kind::Sessions { items, .. } => (items.len() as u16 * 2 + 4).min(18),
+            Kind::Sessions { items, .. } => {
+                items.len().saturating_mul(2).saturating_add(5).min(19) as u16
+            }
         }
         .min(screen.height.saturating_sub(2));
-        if width < 10 || height < 4 {
+        if width < 10 || height < 6 {
             return;
         }
         let area = Rect::new(
@@ -203,10 +223,7 @@ impl Dialog {
             width,
             height,
         );
-        // Render in correct order: Clear -> Background -> Border -> Content -> Hints
-        // This ensures the dialog is fully opaque and not covered by background text.
         frame.render_widget(Clear, area);
-        // Fill the entire dialog area with background color
         frame.render_widget(
             Paragraph::new("").style(Style::default().bg(BACKGROUND)),
             area,
@@ -227,29 +244,35 @@ impl Dialog {
             area.x + 2,
             area.y + 2,
             area.width.saturating_sub(4),
-            area.height.saturating_sub(3),
+            area.height.saturating_sub(5),
         );
         let mut lines = Vec::new();
         let hint = match &self.kind {
             Kind::Form {
                 fields, selected, ..
             } => {
-                for (index, field) in fields.iter().enumerate() {
-                    let label = format!(
-                        "{}{}",
-                        field.label,
-                        " ".repeat(12usize.saturating_sub(field.label.width()))
-                    );
+                let rows = inside.height as usize;
+                let start = selected.saturating_sub(rows.saturating_sub(1));
+                let label_width = (fields
+                    .iter()
+                    .map(|field| field.label.width())
+                    .max()
+                    .unwrap()
+                    + 1)
+                .min(inside.width.saturating_sub(3) as usize);
+                for (index, field) in fields.iter().enumerate().skip(start).take(rows) {
+                    let label = shorten(field.label, label_width.saturating_sub(1));
+                    let label = format!("{}{}", label, " ".repeat(label_width - label.width()));
                     let text = if field.secret {
                         "*".repeat(field.editor.text.chars().count())
                     } else {
                         clean(&field.editor.text)
                     };
-                    let available = inside.width.saturating_sub(14).max(1) as usize;
+                    let available = inside.width as usize - label_width;
                     let (shown, column) = window(&text, field.editor.cursor, available);
                     let active = index == *selected;
                     let style = if active && field.editor.selected {
-                        Style::default().bg(ACCENT).fg(BACKGROUND)
+                        Style::default().bg(ACCENT).fg(Color::Black)
                     } else {
                         Style::default().fg(USER)
                     };
@@ -257,17 +280,20 @@ impl Dialog {
                         Span::styled(label, Style::default().fg(SYSTEM)),
                         Span::styled(shown, style),
                     ]));
-                    if active && (index as u16) < inside.height {
-                        let cursor_x =
-                            (inside.x + 12 + column).min(inside.right().saturating_sub(1));
-                        let cursor_y = inside.y + index as u16;
+                    if active {
+                        let cursor_x = inside.x + label_width as u16 + column;
+                        let cursor_y = inside.y + (index - start) as u16;
                         frame.set_cursor_position((cursor_x, cursor_y));
                     }
                 }
-                "Tab / ↑↓ 切换 · 输入替换 · Enter 保存 · Esc 取消"
+                if inside.width < 50 {
+                    "Tab 切换 · Enter 保存 · Esc 取消"
+                } else {
+                    "Tab / ↑↓ 切换 · 输入替换 · Enter 保存 · Esc 取消"
+                }
             }
             Kind::Sessions { items, selected } => {
-                let count = inside.height.saturating_sub(1) as usize / 2;
+                let count = (inside.height as usize / 2).max(1);
                 let start = selected.saturating_sub(count.saturating_sub(1));
                 for (index, item) in items.iter().enumerate().skip(start).take(count) {
                     let style = if index == *selected {
@@ -284,7 +310,10 @@ impl Dialog {
                         style,
                     )));
                     lines.push(Line::from(Span::styled(
-                        format!("  {} · {}", item.model, item.id),
+                        shorten(
+                            &format!("  {} · {}", item.model, item.id),
+                            inside.width as usize,
+                        ),
                         Style::default().fg(SYSTEM),
                     )));
                 }
@@ -292,33 +321,97 @@ impl Dialog {
             }
         };
         frame.render_widget(Paragraph::new(lines), inside);
-        // Bottom hint in the last row of the dialog content area
         let bottom = Rect::new(area.x + 2, area.bottom() - 2, area.width - 4, 1);
         frame.render_widget(
-            Paragraph::new(if self.error.is_empty() {
-                hint
-            } else {
-                &self.error
-            })
+            Paragraph::new(shorten(
+                if self.error.is_empty() {
+                    hint
+                } else {
+                    &self.error
+                },
+                bottom.width as usize,
+            ))
             .style(Style::default().fg(SYSTEM)),
             bottom,
         );
     }
 }
 fn window(text: &str, cursor: usize, width: usize) -> (String, u16) {
-    let chars: Vec<char> = text.chars().collect();
-    let cursor = cursor.min(chars.len());
+    let cursor_byte = text
+        .char_indices()
+        .nth(cursor)
+        .map_or(text.len(), |(byte, _)| byte);
     let mut start = 0;
-    while chars[start..cursor].iter().collect::<String>().width() >= width && start < cursor {
-        start += 1;
-    }
-    let prefix = chars[start..cursor].iter().collect::<String>();
-    let mut shown = String::new();
-    for ch in &chars[start..] {
-        if format!("{shown}{ch}").width() > width {
+    let mut prefix_width = text[..cursor_byte].width();
+    for grapheme in text[..cursor_byte].graphemes(true) {
+        if prefix_width < width {
             break;
         }
-        shown.push(*ch);
+        start += grapheme.len();
+        prefix_width -= grapheme.width();
     }
-    (shown, prefix.width() as u16)
+    let mut shown = String::new();
+    let mut used = 0;
+    for grapheme in text[start..].graphemes(true) {
+        if used + grapheme.width() > width {
+            break;
+        }
+        shown.push_str(grapheme);
+        used += grapheme.width();
+    }
+    (shown, prefix_width as u16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn narrow_forms_scroll_the_active_field_above_the_hint() {
+        let cfg = Config {
+            model: "test-model".into(),
+            reasoning_effort: Some("high".into()),
+            api_key_env: "YUTOU_DIALOG_TEST_KEY_UNSET".into(),
+            ..Config::default()
+        };
+        let mut dialog = Dialog::settings(&cfg).unwrap();
+        dialog.key(KeyCode::BackTab.into()).unwrap();
+        for (width, height) in [(24, 9), (40, 8), (80, 18)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal.draw(|frame| dialog.draw(frame)).unwrap();
+            let screen = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(screen.contains("high"), "{screen}");
+            let cursor = terminal.get_cursor_position().unwrap();
+            assert_eq!(terminal.backend().buffer()[cursor].symbol(), " ");
+            assert!(cursor.y < height - 2);
+        }
+    }
+
+    #[test]
+    fn invalid_fields_receive_focus_and_unicode_windows_preserve_clusters() {
+        let cfg = Config {
+            api_key_env: "YUTOU_DIALOG_TEST_KEY_UNSET".into(),
+            ..Config::default()
+        };
+        let mut dialog = Dialog::settings(&cfg).unwrap();
+        assert!(dialog.key(KeyCode::Enter.into()).unwrap().is_none());
+        let Kind::Form {
+            selected, fields, ..
+        } = &dialog.kind
+        else {
+            unreachable!()
+        };
+        assert_eq!(*selected, 2);
+        assert!(fields[2].editor.selected);
+        let (shown, column) = window("e\u{301}👩‍💻xyz", 5, 3);
+        assert!(shown.starts_with("👩‍💻"), "{shown}");
+        assert_eq!(column, 2);
+    }
 }

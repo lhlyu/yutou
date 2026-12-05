@@ -4,7 +4,8 @@ use std::{
 };
 
 use tokio::{process::Command, task::JoinHandle};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
     config::Config,
@@ -125,7 +126,7 @@ impl Footer {
         } else {
             &self.cfg.model
         };
-        let thinking = format!(" · {}", self.cfg.thinking_label());
+        let thinking = shorten(&format!(" · {}", self.cfg.thinking_label()), width);
         let model = shorten(model, width.saturating_sub(thinking.width() + 3));
         let right = format!("{model}{thinking}");
         let left = shorten(&left, width.saturating_sub(right.width() + 2));
@@ -205,12 +206,12 @@ pub fn shorten(text: &str, width: usize) -> String {
     }
     let mut result = String::new();
     let mut used = 0;
-    for ch in text.chars() {
-        let size = ch.width().unwrap_or(0);
+    for grapheme in text.graphemes(true) {
+        let size = grapheme.width();
         if used + size > width - 1 {
             break;
         }
-        result.push(ch);
+        result.push_str(grapheme);
         used += size;
     }
     result.push('…');
@@ -235,6 +236,25 @@ async fn git_branch(cwd: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn truncation_keeps_complete_graphemes_within_the_available_width() {
+        assert_eq!(shorten("a👩‍💻xy", 4), "a👩‍💻…");
+        assert_eq!(shorten("e\u{301}xyz", 2), "e\u{301}…");
+        for width in 0..8 {
+            let text = shorten("🇨🇳👨‍👩‍👧‍👦中文", width);
+            assert!(text.width() <= width);
+            assert!(!text.ends_with("\u{200d}…"));
+        }
+        let cfg = Config {
+            model: "fake".into(),
+            ..Config::default()
+        };
+        let footer = Footer::new(&cfg, Path::new("/tmp"));
+        for width in 0..24 {
+            assert!(footer.stats_line(&Usage::default(), width).width() <= width);
+        }
+    }
+
     #[test]
     fn pi_style_totals_use_uncached_input_and_latest_cache_hit_rate() {
         let usage = Usage {

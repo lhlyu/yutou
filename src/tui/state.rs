@@ -1,12 +1,16 @@
 use std::{collections::HashMap, time::Instant};
 
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     layout::{Position, Rect},
     style::Color,
     text::Line,
 };
 
-use super::{MUTED, TEXT, TOOL, clipboard, dialog::Dialog, editor::Editor, selection::Selection};
+use super::{
+    MUTED, TEXT, TOOL, clipboard, completion::Completion, dialog::Dialog, editor::Editor,
+    selection::Selection,
+};
 use crate::{
     agent::Event,
     provider::{Message, Usage},
@@ -37,6 +41,11 @@ impl Entry {
     }
 }
 
+pub(super) struct PendingHit {
+    pub area: Rect,
+    pub index: usize,
+}
+
 pub(super) struct ToolHit {
     pub area: Rect,
     pub entry: usize,
@@ -51,6 +60,13 @@ pub(super) struct Activity {
 pub(super) struct Ui {
     pub entries: Vec<Entry>,
     pub editor: Editor,
+    pub pending: Vec<Editor>,
+    pub pending_selected: usize,
+    pub pending_area: Rect,
+    pub pending_hits: Vec<PendingHit>,
+    pending_press: Option<(Position, usize, bool)>,
+    pub queue_paused: bool,
+    pub completion: Completion,
     pub scroll_back: usize,
     pub max_scroll: usize,
     pub assistant: Option<usize>,
@@ -86,6 +102,13 @@ impl Ui {
         let mut ui = Self {
             entries: Vec::new(),
             editor: Editor::default(),
+            pending: Vec::new(),
+            pending_selected: 0,
+            pending_area: Rect::default(),
+            pending_hits: Vec::new(),
+            pending_press: None,
+            queue_paused: false,
+            completion: Completion::default(),
             scroll_back: 0,
             max_scroll: 0,
             assistant: None,
@@ -152,11 +175,126 @@ impl Ui {
         });
     }
     pub fn paste(&mut self, paste: clipboard::Paste) {
+        if let Some(dialog) = &mut self.dialog {
+            match paste {
+                clipboard::Paste::Text(text) => dialog.paste(&text),
+                clipboard::Paste::Image(_) => {
+                    dialog.error = "配置字段只接受文本，不能粘贴图片".into()
+                }
+            }
+            return;
+        }
         match paste {
             clipboard::Paste::Image(image) => self.editor.paste_image(image),
             clipboard::Paste::Text(text) => self.editor.paste(&text),
         }
+        self.completion.dismiss(&self.editor);
         self.status = "Ready".into();
+    }
+    pub fn enqueue_input(&mut self) {
+        if self.editor.expanded_text().trim().is_empty() && self.editor.image_count() == 0 {
+            return;
+        }
+        self.pending.push(std::mem::take(&mut self.editor));
+        self.invalidate_pending_hits();
+        self.completion.dismiss(&self.editor);
+        self.status = "Ready".into();
+    }
+    pub fn take_pending_message(&mut self) -> Option<Message> {
+        if self.queue_paused || self.pending.is_empty() {
+            return None;
+        }
+        let mut texts = Vec::new();
+        let mut images = Vec::new();
+        for mut editor in self.pending.drain(..) {
+            let (text, attachments) = editor.take_content();
+            if !text.is_empty() {
+                texts.push(text);
+            }
+            images.extend(attachments);
+        }
+        self.pending_selected = 0;
+        self.invalidate_pending_hits();
+        Some(Message::user(texts.join("\n\n"), images))
+    }
+    pub fn select_pending(&mut self, down: bool) {
+        self.pending_selected = if down {
+            (self.pending_selected + 1).min(self.pending.len().saturating_sub(1))
+        } else {
+            self.pending_selected.saturating_sub(1)
+        };
+        self.invalidate_pending_hits();
+    }
+    fn invalidate_pending_hits(&mut self) {
+        self.pending_hits.clear();
+        self.pending_press = None;
+    }
+    fn pending_at(&self, column: u16, row: u16) -> Option<(usize, bool)> {
+        self.pending_hits
+            .iter()
+            .find(|hit| hit.area.contains(Position::new(column, row)))
+            .map(|hit| (hit.index, column >= hit.area.right() - 3))
+    }
+    pub fn pending_mouse(&mut self, mouse: MouseEvent) -> bool {
+        let position = Position::new(mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.pending_press = self
+                    .pending_at(mouse.column, mouse.row)
+                    .map(|(index, cancel)| (position, index, cancel));
+                if self.pending_press.is_some() {
+                    self.selection.clear();
+                    return true;
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.pending_press.is_some() => return true,
+            MouseEventKind::Up(MouseButton::Left) => {
+                if let Some((pressed, index, cancel)) = self.pending_press.take() {
+                    if pressed == position
+                        && self.pending_at(mouse.column, mouse.row) == Some((index, cancel))
+                    {
+                        self.pending_selected = index;
+                        if cancel {
+                            self.cancel_pending();
+                        }
+                    }
+                    return true;
+                }
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                if self.pending_area.contains(position) =>
+            {
+                self.select_pending(mouse.kind == MouseEventKind::ScrollDown);
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+    pub fn cancel_pending(&mut self) {
+        if !self.pending.is_empty() {
+            self.pending.remove(self.pending_selected);
+            self.pending_selected = self
+                .pending_selected
+                .min(self.pending.len().saturating_sub(1));
+            self.invalidate_pending_hits();
+            self.status = "已取消选中的待发送消息".into();
+        }
+    }
+    pub fn restore_pending(&mut self) {
+        if !self.editor.text.is_empty() {
+            self.status = "请先清空输入，再取回待发送消息".into();
+            return;
+        }
+        if let Some(editor) = self.pending.pop() {
+            self.pending_selected = self
+                .pending_selected
+                .min(self.pending.len().saturating_sub(1));
+            self.invalidate_pending_hits();
+            self.editor = editor;
+            self.completion.dismiss(&self.editor);
+            self.status = "已取回最近一条待发送消息".into();
+        }
     }
     pub fn start_task(&mut self) {
         let now = Instant::now();

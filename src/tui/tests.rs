@@ -18,6 +18,361 @@ fn row_text(cells: &[ratatui::buffer::Cell]) -> String {
     text
 }
 #[test]
+fn queued_input_is_drained_as_one_message_with_ordered_text_and_images() {
+    use crate::provider::Image;
+
+    let mut ui = Ui::new(&[], Usage::default());
+    ui.editor.insert("first");
+    let first_image = Image::png(b"first-image");
+    ui.editor.paste_image(first_image.clone());
+    ui.enqueue_input();
+    let pasted = "折叠内容\n".repeat(12);
+    ui.editor.paste(&pasted);
+    let image = Image::png(b"queued-image");
+    ui.editor.paste_image(image.clone());
+    ui.enqueue_input();
+    assert!(ui.editor.text.is_empty());
+    assert!(ui.entries.is_empty());
+    ui.queue_paused = true;
+    assert!(ui.take_pending_message().is_none());
+    ui.restore_pending();
+    assert!(ui.editor.text.contains("[粘贴 #1"));
+    assert_eq!(ui.editor.expanded_text(), pasted);
+    assert_eq!(ui.editor.image_count(), 1);
+    ui.enqueue_input();
+    assert_eq!(ui.pending.len(), 2);
+    ui.queue_paused = false;
+    let message = ui.take_pending_message().unwrap();
+    assert_eq!(
+        message.content.as_deref(),
+        Some(format!("first\n\n{pasted}").as_str())
+    );
+    assert_eq!(message.images.len(), 2);
+    assert_eq!(message.images[0].data, first_image.data);
+    assert_eq!(message.images[1].data, image.data);
+    assert!(ui.pending.is_empty());
+    assert!(ui.take_pending_message().is_none());
+
+    ui.editor.insert(" \n ");
+    ui.enqueue_input();
+    assert!(ui.pending.is_empty());
+    ui.editor.paste_image(image);
+    ui.enqueue_input();
+    assert_eq!(ui.take_pending_message().unwrap().images.len(), 1);
+}
+
+#[test]
+fn cancelling_selected_pending_input_excludes_its_text_and_attachments() {
+    use crate::provider::Image;
+
+    let mut ui = Ui::new(&[], Usage::default());
+    for text in ["first", "cancelled", "last"] {
+        ui.editor.insert(text);
+        if text == "cancelled" {
+            ui.editor.paste_image(Image::png(b"cancelled-image"));
+        }
+        ui.enqueue_input();
+    }
+    ui.editor.insert("unsent draft");
+    ui.start_task();
+    ui.select_pending(false);
+    assert_eq!(ui.pending_selected, 0);
+    ui.select_pending(true);
+    ui.cancel_pending();
+    assert_eq!(ui.pending.len(), 2);
+    assert_eq!(ui.pending_selected, 1);
+    assert_eq!(ui.editor.text, "unsent draft");
+    assert!(ui.activity.is_some());
+    ui.queue_paused = true;
+    ui.select_pending(true);
+    ui.cancel_pending();
+    assert_eq!(ui.pending_selected, 0);
+    assert!(ui.queue_paused);
+    ui.queue_paused = false;
+    let message = ui.take_pending_message().unwrap();
+    assert_eq!(message.content.as_deref(), Some("first"));
+    assert!(message.images.is_empty());
+    assert_eq!(ui.pending_selected, 0);
+    ui.cancel_pending();
+    ui.select_pending(true);
+    assert_eq!(ui.pending_selected, 0);
+    ui.enqueue_input();
+    ui.cancel_pending();
+    assert!(ui.pending.is_empty());
+    assert!(ui.take_pending_message().is_none());
+}
+
+#[test]
+fn retrieving_pending_input_keeps_an_existing_draft_untouched() {
+    let mut ui = Ui::new(&[], Usage::default());
+    ui.editor.insert("queued");
+    ui.enqueue_input();
+    ui.editor.insert("draft");
+    ui.restore_pending();
+    assert_eq!(ui.editor.text, "draft");
+    assert_eq!(ui.pending.len(), 1);
+    assert!(ui.status.contains("请先清空输入"));
+    ui.editor = editor::Editor::default();
+    ui.restore_pending();
+    assert_eq!(ui.editor.text, "queued");
+    assert!(ui.pending.is_empty());
+}
+
+#[test]
+fn pending_preview_stays_visible_with_multiline_input_and_small_terminals() {
+    use ratatui::backend::TestBackend;
+
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    for (width, height) in [(100, 24), (24, 9)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut ui = Ui::new(&[], Usage::default());
+        ui.editor.insert("queued-first");
+        ui.enqueue_input();
+        ui.editor.insert("queued-second");
+        ui.enqueue_input();
+        ui.editor.insert(&["draft"; 12].join("\n"));
+        ui.start_task();
+        for paused in [false, true] {
+            ui.queue_paused = paused;
+            draw(&mut terminal, &mut ui, &footer).unwrap();
+            let screen = terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(width as usize)
+                .map(row_text)
+                .collect::<Vec<_>>()
+                .join("\n");
+            if paused && width == 24 {
+                assert!(screen.contains("暂停 2 条 · Enter 继续"), "{screen}");
+            } else {
+                assert!(screen.contains("待发送 2 条"), "{screen}");
+            }
+            assert!(screen.contains("queued-first"), "{screen}");
+            if width == 100 {
+                assert!(screen.contains(if paused {
+                    "队列已暂停"
+                } else {
+                    "任务完成后一起发送"
+                }));
+                assert!(screen.contains("queued-second"));
+            }
+            assert!(screen.contains("draft"));
+        }
+    }
+}
+
+#[test]
+fn queue_preview_follows_selection_beyond_the_visible_rows() {
+    use ratatui::backend::TestBackend;
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 18)).unwrap();
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    let mut ui = Ui::new(&[], Usage::default());
+    for index in 1..=5 {
+        ui.editor.insert(&format!("queued-{index}"));
+        ui.enqueue_input();
+    }
+    for _ in 0..10 {
+        ui.select_pending(true);
+    }
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    let screen = terminal
+        .backend()
+        .buffer()
+        .content
+        .chunks(100)
+        .map(row_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(screen.contains("› 5. queued-5"));
+    assert!(!screen.contains("queued-1"));
+    ui.cancel_pending();
+    assert_eq!(ui.pending_selected, 3);
+    ui.restore_pending();
+    assert_eq!(ui.pending_selected, 2);
+    assert_eq!(ui.editor.text, "queued-4");
+}
+
+#[test]
+fn file_completion_keeps_the_queue_and_its_cancel_buttons_visible() {
+    use ratatui::backend::TestBackend;
+
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    let mut ui = Ui::new(&[], Usage::default());
+    for text in ["queued-first", "queued-second"] {
+        ui.editor.insert(text);
+        ui.enqueue_input();
+    }
+    ui.editor.insert("@");
+    ui.completion.visible = true;
+    for (width, height) in [(80, 18), (30, 12)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        draw(&mut terminal, &mut ui, &footer).unwrap();
+        let lines = terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(width as usize)
+            .map(row_text)
+            .collect::<Vec<_>>();
+        assert!(lines.iter().any(|line| line.contains("@ 文件")));
+        for hit in &ui.pending_hits {
+            assert!(lines[hit.area.y as usize].contains("[×]"));
+            assert!(lines[hit.area.y as usize].contains(if hit.index == 0 {
+                "queued-first"
+            } else {
+                "queued-second"
+            }));
+        }
+        assert_eq!(ui.pending_hits.len(), 2);
+        assert_eq!(ui.editor.text, "@");
+    }
+}
+
+#[test]
+fn queue_mouse_selection_cancellation_and_scrolling_leave_the_draft_and_transcript_alone() {
+    use crossterm::event::MouseEvent;
+    use ratatui::backend::TestBackend;
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    let mut ui = Ui::new(&[], Usage::default());
+    for text in ["first", "middle", "last"] {
+        ui.editor.insert(text);
+        ui.enqueue_input();
+    }
+    ui.editor.insert("unsent draft");
+    ui.push(Content::Markdown, TEXT, "history\n".repeat(30));
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    let mouse = |kind, column, row| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    let row = ui.pending_hits[1].area;
+    assert!(ui.pending_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 3, row.y)));
+    assert!(ui.pending_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 3, row.y)));
+    assert_eq!(ui.pending_selected, 1);
+    assert!(ui.pending_mouse(mouse(MouseEventKind::ScrollUp, 3, ui.pending_area.y)));
+    assert_eq!(ui.pending_selected, 0);
+    assert_eq!(ui.scroll_back, 0);
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    // Releasing outside the cancellation control must not cancel a message.
+    assert!(ui.pending_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 78, row.y)));
+    assert!(ui.pending_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 3, row.y)));
+    assert!(ui.pending_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 3, row.y)));
+    assert_eq!(ui.pending.len(), 3);
+    assert!(ui.pending_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 78, row.y)));
+    assert!(ui.pending_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 78, row.y)));
+    assert_eq!(ui.pending.len(), 2);
+    assert_eq!(ui.pending[1].text, "last");
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    let row = ui.pending_hits[1].area;
+    // A keyboard mutation invalidates an in-flight click on the old list.
+    assert!(ui.pending_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 78, row.y)));
+    ui.cancel_pending();
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert!(!ui.pending_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 78, row.y)));
+    assert_eq!(ui.pending.len(), 1);
+    assert_eq!(ui.editor.text, "unsent draft");
+    assert_eq!(ui.scroll_back, 0);
+}
+
+#[test]
+fn streamed_output_keeps_the_history_viewport_fixed_until_scrolling_back_to_the_bottom() {
+    use crate::agent::Event;
+    use ratatui::backend::TestBackend;
+    let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
+    let footer = Footer::new(
+        &crate::config::Config::default(),
+        std::path::Path::new("/tmp"),
+    );
+    let mut ui = Ui::new(&[], Usage::default());
+    ui.push(
+        Content::Markdown,
+        TEXT,
+        (0..60)
+            .map(|index| format!("history-{index:02}\n\n"))
+            .collect(),
+    );
+    ui.start_task();
+    ui.apply(Event::AssistantStart);
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    ui.scroll_up(20);
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    let first = row_text(&terminal.backend().buffer().content[..80]);
+    ui.apply(Event::Text("new reply\n\n".repeat(15)));
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert_eq!(row_text(&terminal.backend().buffer().content[..80]), first);
+    ui.scroll_down(usize::MAX);
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    ui.apply(Event::Text("latest reply".into()));
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert_eq!(ui.scroll_back, 0);
+    assert!(
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(80)
+            .map(row_text)
+            .any(|row| row.contains("latest reply"))
+    );
+}
+
+#[test]
+fn small_terminal_dialogs_remain_visible_and_pastes_stay_in_the_active_form() {
+    use crate::{config::Config, provider::Image};
+    use ratatui::backend::TestBackend;
+    let cfg = Config {
+        model: "old-model".into(),
+        ..Config::default()
+    };
+    let footer = Footer::new(&cfg, std::path::Path::new("/tmp"));
+    let mut ui = Ui::new(&[], Usage::default());
+    ui.editor.insert("unsent draft");
+    ui.dialog = Some(Dialog::model(&cfg));
+    ui.paste(clipboard::Paste::Text("new-model".into()));
+    let action = ui
+        .dialog
+        .as_mut()
+        .unwrap()
+        .key(KeyCode::Enter.into())
+        .unwrap()
+        .unwrap();
+    assert!(matches!(action, dialog::Action::Model { model, .. } if model == "new-model"));
+    ui.paste(clipboard::Paste::Image(Image::png(b"form-image")));
+    assert!(ui.dialog.as_ref().unwrap().error.contains("文本"));
+    assert_eq!(ui.editor.text, "unsent draft");
+    assert_eq!(ui.editor.image_count(), 0);
+    let mut terminal = Terminal::new(TestBackend::new(24, 8)).unwrap();
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    assert!(
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(24)
+            .map(row_text)
+            .any(|row| row.contains("model"))
+    );
+}
+
+#[test]
 fn scrolling_is_bounded_and_keeps_input_fixed() {
     use ratatui::backend::TestBackend;
     let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
@@ -872,5 +1227,79 @@ fn long_conversations_reach_the_latest_message_and_keep_tool_anchors() {
             .collect::<Vec<_>>()
             .join("\n")
             .contains("latest-output")
+    );
+}
+
+#[test]
+fn file_candidates_stay_above_the_input_when_resizing_and_scrolling_selection() {
+    use ratatui::backend::TestBackend;
+    use std::{fs, time::Duration};
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..25 {
+        fs::write(dir.path().join(format!("candidate-{i:02}.rs")), "fixture").unwrap();
+    }
+    let footer = Footer::new(&crate::config::Config::default(), dir.path());
+    let mut ui = Ui::new(&[], Usage::default());
+    ui.editor.insert("@");
+    ui.push(
+        Content::Markdown,
+        TEXT,
+        (0..30)
+            .map(|i| format!("hidden-line-{i:02}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ui.completion.sync(dir.path(), &ui.editor, true);
+        if ui.completion.items.len() == 20 && !ui.completion.notice.contains("正在") {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..12 {
+        ui.completion.key(KeyCode::Down.into(), &mut ui.editor);
+    }
+    for (width, height) in [(80, 18), (24, 9)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        draw(&mut terminal, &mut ui, &footer).unwrap();
+        let lines: Vec<_> = terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(width as usize)
+            .map(row_text)
+            .collect();
+        assert!(lines.iter().any(|line| line.contains("@ 文件")));
+        assert!(lines.iter().any(|line| line.contains("› candidate-12.rs")));
+        assert_eq!(lines[height as usize - 4].trim(), "@");
+        let popup_row = lines
+            .iter()
+            .position(|line| line.contains("@ 文件"))
+            .unwrap() as u16;
+        ui.selection.begin(2, popup_row + 1);
+        assert!(
+            ui.selection.release(12, popup_row + 1).is_none(),
+            "popup copied obscured conversation text"
+        );
+    }
+    ui.editor = editor::Editor::default();
+    ui.editor.insert(&format!("{}@", "line\n".repeat(20)));
+    ui.completion.sync(dir.path(), &ui.editor, true);
+    let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
+    draw(&mut terminal, &mut ui, &footer).unwrap();
+    let lines: Vec<_> = terminal
+        .backend()
+        .buffer()
+        .content
+        .chunks(40)
+        .map(row_text)
+        .collect();
+    assert_eq!(lines[5].trim(), "@");
+    assert!(lines.iter().any(|line| line.contains("› candidate-00.rs")));
+    assert!(
+        lines[4].starts_with("───"),
+        "popup covered the input border: {lines:?}"
     );
 }

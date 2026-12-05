@@ -128,17 +128,18 @@ def main():
             assert not Handler.requests, 'startup instructions triggered a model request'
             assert b'\x1b[49m' in output, 'terminal default background was not rendered'
             assert b'48;2;15;17;23' not in output, 'fixed dark background was rendered'
-            assert b'38;2;139;233;253' in output, 'system text was not rendered in cyan'
-            wait(lambda: b'38;2;0;255;255' in output, 'cyan input border rendered')
+            assert b'38;2;148;148;148' in output, 'startup text was not rendered in the muted UI color'
+            assert any(line.startswith('─── Ready') for line in Screen(110, 28).parse(output)), 'input border or status was not drawn'
             assert b'\x1b[?1000h' in output and b'\x1b[?1006h' in output, 'mouse capture was not enabled'
-            assert b'\x1b[>1u' in output, 'enhanced keyboard reporting was not enabled'
+            assert b'\x1b[>3u' in output, 'enhanced keyboard reporting and event types were not enabled'
             os.write(master, '你好a'.encode() + b'\x7f\x1b[13;2u' + '第二行'.encode())
             wait(lambda: any('你好' in line for line in Screen(110, 28).parse(output))
                  and any('第二行' in line for line in Screen(110, 28).parse(output)), 'Shift-Enter inserted a newline')
-            wait(lambda: b'38;2;241;250;140' in output, 'user input rendered in yellow')
+            assert b'38;2;240;244;248' in output, 'input text was not rendered in the body color'
             assert not Handler.requests, 'Shift-Enter submitted the message'
             os.write(master, b'\r')
             wait(lambda: len(Handler.requests) >= 2, 'tool result sent to model')
+            assert b'48;2;53;55;60' in output, 'submitted user message background was not drawn'
             wait(lambda: (root / 'tui.txt').exists(), 'command executed')
             assert Handler.requests[0]['messages'][-1]['content'] == '你好\n第二行'
             prompt = Handler.requests[0]['messages'][0]['content']

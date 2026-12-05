@@ -6,6 +6,12 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::provider::Image;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Reference {
+    pub range: Range<usize>,
+    pub query: String,
+}
+
 enum InlineContent {
     Text(String),
     Image(Image),
@@ -62,17 +68,131 @@ impl Editor {
     fn insert_block(&mut self, marker: &str, content: InlineContent) {
         let start = self.cursor;
         self.insert(marker);
+        self.cursor = start + marker.chars().count();
         self.blocks.push(InlineBlock {
             range: start..self.cursor,
             content,
         });
         self.blocks.sort_by_key(|block| block.range.start);
     }
+    pub fn reference(&self) -> Option<Reference> {
+        if self.selected {
+            return None;
+        }
+        let chars: Vec<_> = self.text.chars().collect();
+        let mut start = self.cursor;
+        while start > 0 {
+            start -= 1;
+            if chars[start] == '@' && (start == 0 || chars[start - 1].is_whitespace()) {
+                let quoted = chars.get(start + 1) == Some(&'"');
+                let content_start = start + 1 + usize::from(quoted);
+                if self.cursor < content_start {
+                    return None;
+                }
+                let mut end = content_start;
+                while end < chars.len()
+                    && if quoted {
+                        chars[end] != '"' && chars[end] != '\n'
+                    } else {
+                        !chars[end].is_whitespace()
+                    }
+                {
+                    end += 1;
+                }
+                if self.cursor > end {
+                    return None;
+                }
+                let token_end = end + usize::from(quoted && chars.get(end) == Some(&'"'));
+                if self
+                    .blocks
+                    .iter()
+                    .any(|block| block.range.start < token_end && block.range.end > start)
+                {
+                    return None;
+                }
+                return Some(Reference {
+                    range: start..token_end,
+                    query: chars[content_start..self.cursor].iter().collect(),
+                });
+            }
+            if chars[start] == '\n' {
+                break;
+            }
+        }
+        None
+    }
+    pub fn complete_reference(&mut self, reference: &Reference, path: &str, directory: bool) {
+        self.delete(reference.range.clone());
+        let quoted = path.chars().any(char::is_whitespace);
+        if quoted {
+            self.insert(&format!("@\"{path}\""));
+        } else {
+            self.insert(&format!("@{path}"));
+        }
+        if directory {
+            if quoted {
+                self.cursor -= 1;
+            }
+        } else if self.text[self.byte_index(self.cursor)..]
+            .chars()
+            .next()
+            .is_some_and(char::is_whitespace)
+        {
+            self.cursor = self.next_position();
+        } else {
+            self.insert(" ");
+        }
+    }
     pub fn image_count(&self) -> usize {
         self.blocks
             .iter()
             .filter(|block| matches!(block.content, InlineContent::Image(_)))
             .count()
+    }
+    fn segments(&self) -> impl Iterator<Item = &str> {
+        let mut offset = 0;
+        let mut blocks = self
+            .blocks
+            .iter()
+            .map(|block| self.byte_index(block.range.start)..self.byte_index(block.range.end))
+            .peekable();
+        std::iter::from_fn(move || {
+            if offset == self.text.len() {
+                return None;
+            }
+            let end = match blocks.peek() {
+                Some(range) if range.start == offset => {
+                    let end = range.end;
+                    blocks.next();
+                    end
+                }
+                next => {
+                    let limit = next.map_or(self.text.len(), |range| range.start);
+                    offset
+                        + self.text[offset..limit]
+                            .graphemes(true)
+                            .next()
+                            .unwrap()
+                            .len()
+                }
+            };
+            let segment = &self.text[offset..end];
+            offset = end;
+            Some(segment)
+        })
+    }
+    fn positions(&self) -> impl Iterator<Item = usize> {
+        std::iter::once(0).chain(self.segments().scan(0, |position, segment| {
+            *position += segment.chars().count();
+            Some(*position)
+        }))
+    }
+    fn normalize_cursor(&mut self) {
+        let cursor = self
+            .positions()
+            .find(|position| *position >= self.cursor)
+            .unwrap();
+        self.cursor = cursor;
     }
     pub fn layout(&self, width: usize) -> EditorLayout {
         let mut layout = EditorLayout {
@@ -81,20 +201,7 @@ impl Editor {
         };
         let mut position = 0;
         let mut column = 0;
-        let mut graphemes = self.text.graphemes(true);
-        while let Some(grapheme) = graphemes.next() {
-            let mut segment = grapheme;
-            if let Some(block) = self
-                .blocks
-                .iter()
-                .find(|block| block.range.start == position)
-            {
-                segment = &self.text
-                    [self.byte_index(block.range.start)..self.byte_index(block.range.end)];
-                for _ in 1..segment.graphemes(true).count() {
-                    graphemes.next();
-                }
-            }
+        for segment in self.segments() {
             if segment == "\n" {
                 layout.lines.push(String::new());
                 column = 0;
@@ -213,6 +320,7 @@ impl Editor {
         text.push_str(&self.text[start..]);
         self.text = text;
         self.cursor = cursor;
+        self.normalize_cursor();
         self.selected = false;
         self.paste_counter = 0;
     }
@@ -237,33 +345,15 @@ impl Editor {
             .map_or(self.text.len(), |(index, _)| index)
     }
     fn previous_position(&self) -> usize {
-        if let Some(block) = self
-            .blocks
-            .iter()
-            .find(|block| block.range.start < self.cursor && self.cursor <= block.range.end)
-        {
-            return block.range.start;
-        }
-        self.cursor.saturating_sub(
-            self.text[..self.byte_index(self.cursor)]
-                .graphemes(true)
-                .next_back()
-                .map_or(0, |text| text.chars().count()),
-        )
+        self.positions()
+            .take_while(|position| *position < self.cursor)
+            .last()
+            .unwrap_or(0)
     }
     fn next_position(&self) -> usize {
-        if let Some(block) = self
-            .blocks
-            .iter()
-            .find(|block| block.range.start <= self.cursor && self.cursor < block.range.end)
-        {
-            return block.range.end;
-        }
-        self.cursor
-            + self.text[self.byte_index(self.cursor)..]
-                .graphemes(true)
-                .next()
-                .map_or(0, |text| text.chars().count())
+        self.positions()
+            .find(|position| *position > self.cursor)
+            .unwrap_or(self.cursor)
     }
     fn delete(&mut self, range: Range<usize>) {
         let from = self.byte_index(range.start);
@@ -281,6 +371,7 @@ impl Editor {
             }
         });
         self.cursor = range.start;
+        self.normalize_cursor();
     }
     pub fn insert(&mut self, text: &str) {
         self.preferred_column = None;
@@ -295,6 +386,7 @@ impl Editor {
             }
         }
         self.cursor += count;
+        self.normalize_cursor();
     }
     pub fn key(&mut self, key: KeyEvent) {
         self.preferred_column = None;
@@ -368,6 +460,89 @@ pub fn clean(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composing_clusters_and_editing_next_to_inline_blocks_keeps_the_cursor_renderable() {
+        let mut editor = Editor::default();
+        editor.insert("👩💻");
+        editor.key(KeyCode::Left.into());
+        editor.insert("\u{200d}");
+        assert_eq!(editor.text, "👩‍💻");
+        assert_eq!(editor.layout(20).cursor(editor.cursor), (0, 2));
+        editor.key(KeyCode::Backspace.into());
+        assert!(editor.text.is_empty());
+
+        editor.insert("a\n\u{301}b");
+        editor.cursor = 2;
+        editor.key(KeyCode::Backspace.into());
+        assert_eq!(editor.text, "a\u{301}b");
+        assert_eq!(editor.layout(20).cursor(editor.cursor), (0, 1));
+
+        editor = Editor::default();
+        editor.paste_image(Image::png(b"image"));
+        editor.insert("\u{301}tail");
+        editor.layout(20).cursor(editor.cursor);
+        editor.key(KeyCode::Home.into());
+        editor.key(KeyCode::Right.into());
+        assert_eq!(editor.cursor, "[图片 #1]".chars().count());
+        editor.layout(20).cursor(editor.cursor);
+        assert_eq!(editor.image_count(), 1);
+    }
+
+    #[test]
+    fn completion_reuses_existing_separators_without_splitting_graphemes() {
+        for separator in [" ", "\n", " \u{301}"] {
+            let mut editor = Editor::default();
+            editor.insert(&format!("@cl{separator}suffix"));
+            editor.cursor = 3;
+            let reference = editor.reference().unwrap();
+            editor.complete_reference(&reference, "client.rs", false);
+            assert_eq!(editor.text, format!("@client.rs{separator}suffix"));
+            assert!(editor.reference().is_none());
+            editor.layout(40).cursor(editor.cursor);
+        }
+    }
+
+    #[test]
+    fn file_reference_only_targets_the_active_token_and_preserves_inline_blocks() {
+        let mut editor = Editor::default();
+        editor.insert("检查 @cliOLD 后面 ");
+        let pasted = "@hidden\n".repeat(20);
+        editor.paste(&pasted);
+        editor.paste_image(Image::png(b"fixture"));
+        editor.cursor = "检查 @cli".chars().count();
+        let reference = editor.reference().unwrap();
+        assert_eq!(reference.query, "cli");
+        editor.complete_reference(&reference, "src/中文 文件.rs", false);
+        assert!(editor.text.starts_with("检查 @\"src/中文 文件.rs\" 后面 "));
+        let (text, images) = editor.take_content();
+        assert_eq!(text, format!("检查 @\"src/中文 文件.rs\" 后面 {pasted}"));
+        assert_eq!(images.len(), 1);
+    }
+
+    #[test]
+    fn file_references_handle_quotes_multiple_tokens_and_email_boundaries() {
+        let mut editor = Editor::default();
+        for text in [
+            "mail@example.com",
+            "@first done",
+            "@\"quoted file\"",
+            "prefix@file",
+        ] {
+            editor = Editor::default();
+            editor.insert(text);
+            assert!(editor.reference().is_none(), "{text}");
+        }
+        editor.insert(" @one @two");
+        assert_eq!(editor.reference().unwrap().query, "two");
+        editor = Editor::default();
+        editor.insert("@\"中文 目录/文");
+        assert_eq!(editor.reference().unwrap().query, "中文 目录/文");
+        editor = Editor::default();
+        editor.insert("@");
+        editor.paste(&"folded\n".repeat(20));
+        assert!(editor.reference().is_none());
+    }
 
     #[test]
     fn control_a_and_e_move_to_line_boundaries_without_selecting_or_deleting() {
