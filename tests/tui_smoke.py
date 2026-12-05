@@ -121,8 +121,10 @@ def main():
         try:
             wait(lambda: b'Ready' in output, 'initial draw')
             sources = [str(root / 'home/AGENTS.md'), str(root.resolve() / 'AGENTS.md')]
-            wait(lambda: all(path in '\n'.join(Screen(110, 28).parse(output)) for path in sources),
-                 'loaded AGENTS.md paths shown before the first message')
+            wait(lambda: all(label in '\n'.join(Screen(110, 28).parse(output))
+                             for label in ['[Context]', sources[0], '  AGENTS.md',
+                                           '芋头 yutou v', '/help 指令', 'Alt-Enter 换行']),
+                 'startup help and loaded AGENTS.md files shown before the first message')
             assert not Handler.requests, 'startup instructions triggered a model request'
             assert b'48;2;15;17;23' in output, 'dark background was not rendered'
             assert b'38;2;139;233;253' in output, 'system text was not rendered in cyan'

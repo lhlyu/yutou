@@ -170,14 +170,20 @@ impl Session {
         if instructions.is_empty() {
             return Ok(None);
         }
-        let mut summary = "已加载 AGENTS.md（按注入顺序）：\n".to_owned();
+        let user_home = std::env::var_os("HOME").map(PathBuf::from);
+        let mut summary = "[Context]".to_owned();
         for instruction in instructions {
-            let scope = if instruction.tag == "user_instructions" {
-                "全局"
+            let path = if let Ok(relative) = instruction.path.strip_prefix(&self.meta.cwd) {
+                relative.display().to_string()
+            } else if let Some(relative) = user_home
+                .as_ref()
+                .and_then(|home| instruction.path.strip_prefix(home).ok())
+            {
+                format!("~/{}", relative.display())
             } else {
-                "项目"
+                instruction.path.display().to_string()
             };
-            summary.push_str(&format!("\n- {scope}：`{}`", instruction.path.display()));
+            summary.push_str(&format!("\n  {path}"));
         }
         Ok(Some(summary))
     }
@@ -414,9 +420,8 @@ mod tests {
         assert_eq!(
             summary,
             format!(
-                "已加载 AGENTS.md（按注入顺序）：\n\n- 全局：`{}`\n- 项目：`{}`",
-                home.join("AGENTS.md").display(),
-                session.meta.cwd.join("AGENTS.md").display()
+                "[Context]\n  {}\n  AGENTS.md",
+                home.join("AGENTS.md").display()
             )
         );
         let prompt = session.prompt().unwrap();
@@ -432,8 +437,8 @@ mod tests {
         let session = Session::create(temp.path(), temp.path(), &Config::default()).unwrap();
         fs::write(temp.path().join("AGENTS.md"), "shared rules").unwrap();
         let summary = session.instruction_summary().unwrap().unwrap();
-        assert_eq!(summary.matches("- 全局：").count(), 1);
-        assert!(!summary.contains("- 项目："));
+        assert!(summary.starts_with("[Context]\n  "));
+        assert_eq!(summary.matches("AGENTS.md").count(), 1);
         assert_eq!(session.prompt().unwrap().matches("shared rules").count(), 1);
     }
 }

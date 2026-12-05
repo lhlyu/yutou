@@ -6,16 +6,18 @@ use ratatui::{
     text::Line,
 };
 
-use super::{TEXT, TOOL, clipboard, dialog::Dialog, editor::Editor, selection::Selection};
+use super::{MUTED, TEXT, TOOL, clipboard, dialog::Dialog, editor::Editor, selection::Selection};
 use crate::{
     agent::Event,
     provider::{Message, Usage},
+    session::Session,
 };
 
 #[derive(Clone, Copy)]
 pub(super) enum Content {
     User,
     Markdown,
+    Startup,
     Tool,
 }
 
@@ -62,6 +64,24 @@ pub(super) struct Ui {
     pub selection: Selection,
 }
 impl Ui {
+    pub fn from_session(session: &Session, resumed: bool) -> anyhow::Result<Self> {
+        let mut text = if resumed {
+            "已恢复会话，可以继续发送消息。".into()
+        } else {
+            format!(
+                "芋头 yutou v{}\nEnter 发送 · Alt-Enter 换行 · Esc 停止 · Ctrl-D 退出\n/help 指令 · /keymaps 快捷键 · /config 配置",
+                env!("CARGO_PKG_VERSION")
+            )
+        };
+        if let Some(instructions) = session.instruction_summary()? {
+            text.push_str("\n\n");
+            text.push_str(&instructions);
+        }
+        let mut ui = Self::new(&session.messages, session.meta.usage.clone());
+        ui.push(Content::Startup, MUTED, text);
+        Ok(ui)
+    }
+
     pub fn new(messages: &[Message], usage: Usage) -> Self {
         let mut ui = Self {
             entries: Vec::new(),

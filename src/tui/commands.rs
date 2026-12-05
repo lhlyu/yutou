@@ -1,13 +1,12 @@
 use anyhow::{Context, Result, ensure};
 
 use super::{
-    MUTED, SYSTEM, clipboard,
+    SYSTEM, clipboard,
     dialog::{Action, Dialog},
     state::{Content, Ui},
 };
 use crate::{
     agent::Agent,
-    provider::Usage,
     session::{self, Session},
 };
 
@@ -100,7 +99,7 @@ pub(super) fn apply_action(
             }
             let session = Session::open(home, &id, &agent.session.meta.cwd)?;
             session::ensure_workdir(&session.meta.cwd)?;
-            let instructions = session.instruction_summary()?;
+            let restored_ui = Ui::from_session(&session, true)?;
             let mut cfg = agent.cfg.clone();
             cfg.api = session.meta.api;
             cfg.model.clone_from(&session.meta.model);
@@ -112,15 +111,7 @@ pub(super) fn apply_action(
             cfg.save(home)?;
             agent.session = session;
             agent.cfg = cfg;
-            *ui = Ui::new(&agent.session.messages, agent.session.meta.usage.clone());
-            ui.push(
-                Content::Markdown,
-                SYSTEM,
-                "已恢复会话，可以继续发送消息。".into(),
-            );
-            if let Some(instructions) = instructions {
-                ui.push(Content::Markdown, MUTED, instructions);
-            }
+            *ui = restored_ui;
         }
     }
     Ok(())
@@ -147,11 +138,10 @@ pub(super) async fn command(
         "/config" => ui.dialog = Some(Dialog::settings(&agent.cfg)?),
         "/new" => {
             agent.cfg.save(home)?;
-            agent.session = Session::create(home, &agent.session.meta.cwd, &agent.cfg)?;
-            *ui = Ui::new(&[], Usage::default());
-            if let Some(instructions) = agent.session.instruction_summary()? {
-                ui.push(Content::Markdown, MUTED, instructions);
-            }
+            let session = Session::create(home, &agent.session.meta.cwd, &agent.cfg)?;
+            let new_ui = Ui::from_session(&session, false)?;
+            agent.session = session;
+            *ui = new_ui;
         }
         "/model" if arg.trim().is_empty() => ui.dialog = Some(Dialog::model(&agent.cfg)),
         "/model" => apply_action(
@@ -219,7 +209,7 @@ pub(super) async fn command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
+    use crate::{config::Config, provider::Usage};
 
     #[tokio::test]
     async fn new_and_resumed_sessions_show_instruction_paths_without_changing_history() {
@@ -237,11 +227,17 @@ mod tests {
         let mut ui = Ui::new(&[], Usage::default());
         command("/new", &mut agent, &home, &mut ui).await.unwrap();
         assert_ne!(agent.session.meta.id, id);
-        assert_eq!(ui.entries.last().unwrap().text, expected);
+        let startup = &ui.entries.last().unwrap().text;
+        assert!(startup.starts_with(concat!("芋头 yutou v", env!("CARGO_PKG_VERSION"))));
+        assert!(startup.contains("/help 指令 · /keymaps 快捷键 · /config 配置"));
+        assert!(startup.ends_with(&expected));
         assert!(agent.session.messages.is_empty());
         apply_action(Action::Resume(id.clone()), &mut agent, &home, &mut ui).unwrap();
         assert_eq!(agent.session.meta.id, id);
-        assert_eq!(ui.entries.last().unwrap().text, expected);
+        let restored = &ui.entries.last().unwrap().text;
+        assert!(restored.starts_with("已恢复会话"));
+        assert!(!restored.contains("/help"));
+        assert!(restored.ends_with(&expected));
         assert!(agent.session.messages.is_empty());
     }
 

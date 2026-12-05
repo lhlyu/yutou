@@ -79,6 +79,7 @@ pub(super) fn draw<B: ratatui::backend::Backend>(
                         }
                         lines
                     }
+                    Content::Startup => markdown::plain(&entry.text, content_width, entry.color),
                     Content::Tool => {
                         let text = clean(&entry.text);
                         let label = format!(
